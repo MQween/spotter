@@ -1,0 +1,347 @@
+-- Spotter: full database setup.
+-- Paste into Supabase > SQL Editor and run once on a new project.
+-- It runs as one transaction: if anything fails, nothing is changed.
+
+begin;
+
+create schema if not exists private;
+revoke all on schema private from public, anon;
+grant usage on schema private to authenticated;
+
+-- ---------- Settings ----------
+
+-- Raise this number to let more people in later.
+create function private.max_members() returns int
+language sql immutable set search_path = '' as $$ select 2 $$;
+
+-- Every date rule uses UK time, so a phone's clock can't change it.
+create function private.today() returns date
+language sql stable set search_path = '' as $$ select (now() at time zone 'Europe/London')::date $$;
+
+-- ---------- Tables ----------
+
+-- One row per login (primary key), so nobody can be approved twice.
+create table public.profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  display_name text not null check (char_length(display_name) between 1 and 30),
+  status text not null default 'pending' check (status in ('pending', 'approved', 'rejected')),
+  is_owner boolean not null default false,
+  created_at timestamptz not null default now(),
+  decided_at timestamptz
+);
+create unique index only_one_owner on public.profiles (is_owner) where is_owner;
+
+create table public.workouts (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null default auth.uid() references public.profiles(id) on delete cascade,
+  workout_date date not null,
+  title text not null check (char_length(btrim(title)) between 1 and 80),
+  category text not null check (category in
+    ('Push', 'Pull', 'Legs', 'Upper Body', 'Lower Body', 'Full Body', 'Arms', 'Other')),
+  note text check (char_length(note) <= 500),
+  photos text[] not null default '{}' check (cardinality(photos) <= 4),
+  created_at timestamptz not null default now()
+);
+create index workouts_by_day on public.workouts (user_id, workout_date);
+
+create table public.stickers (
+  id uuid primary key default gen_random_uuid(),
+  created_by uuid not null default auth.uid() references public.profiles(id) on delete cascade,
+  name text not null check (char_length(btrim(name)) between 1 and 24),
+  image_path text not null,
+  created_at timestamptz not null default now()
+);
+
+create table public.reactions (
+  id uuid primary key default gen_random_uuid(),
+  workout_id uuid not null references public.workouts(id) on delete cascade,
+  user_id uuid not null default auth.uid() references public.profiles(id) on delete cascade,
+  emoji text check (emoji in ('💪', '🔥', '👏', '😂', '💀', '🐐')),
+  sticker_id uuid references public.stickers(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  check (num_nonnulls(emoji, sticker_id) = 1),
+  unique (workout_id, user_id, emoji),
+  unique (workout_id, user_id, sticker_id)
+);
+
+create table public.revivals (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  last_active date not null,          -- last active day before the streak died
+  revive_date date not null,          -- the day the push-ups were done
+  proof_path text not null,
+  status text not null default 'pending' check (status in ('pending', 'approved', 'rejected')),
+  reviewed_by uuid references public.profiles(id) on delete set null,
+  created_at timestamptz not null default now()
+);
+create unique index one_pending_revival on public.revivals (user_id) where status = 'pending';
+
+-- ---------- Accounts and approval ----------
+
+create function private.is_approved() returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.profiles where id = auth.uid() and status = 'approved')
+$$;
+
+create function private.is_owner() returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.profiles where id = auth.uid() and is_owner)
+$$;
+
+-- The first account ever made becomes the owner. Everyone after waits for approval.
+create function private.handle_new_user() returns trigger
+language plpgsql security definer set search_path = '' as $$
+declare first_user boolean;
+begin
+  perform pg_advisory_xact_lock(720001);
+  first_user := not exists (select 1 from public.profiles);
+  insert into public.profiles (id, display_name, status, is_owner, decided_at)
+  values (
+    new.id,
+    coalesce(nullif(left(btrim(new.raw_user_meta_data ->> 'display_name'), 30), ''), 'No name'),
+    case when first_user then 'approved' else 'pending' end,
+    first_user,
+    case when first_user then now() end
+  );
+  return new;
+end $$;
+
+create trigger on_auth_user_created after insert on auth.users
+for each row execute function private.handle_new_user();
+
+-- Owner only: everyone else's account, with the email so the owner can tell who it is.
+create function public.list_accounts()
+returns table (id uuid, display_name text, email text, status text, created_at timestamptz)
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not private.is_owner() then raise exception 'Only the owner can see accounts.'; end if;
+  return query
+    select p.id, p.display_name, u.email::text, p.status, p.created_at
+    from public.profiles p join auth.users u on u.id = p.id
+    where not p.is_owner order by p.created_at;
+end $$;
+
+-- Safe to call twice: the second call changes nothing.
+create function public.decide_account(target uuid, approve boolean) returns text
+language plpgsql security definer set search_path = '' as $$
+declare
+  current_status text;
+  wanted text := case when approve then 'approved' else 'rejected' end;
+begin
+  if not private.is_owner() then raise exception 'Only the owner can approve people.'; end if;
+  if approve is null then raise exception 'Choose approve or reject.'; end if;
+  if target = auth.uid() then raise exception 'You cannot change your own access.'; end if;
+  perform pg_advisory_xact_lock(720001);
+  select status into current_status from public.profiles where id = target;
+  if not found then raise exception 'That account no longer exists.'; end if;
+  if current_status = wanted then return wanted; end if;
+  if approve and (select count(*) from public.profiles where status = 'approved') >= private.max_members() then
+    raise exception 'The group is full. Remove someone before approving another person.';
+  end if;
+  update public.profiles set status = wanted, decided_at = now() where id = target;
+  return wanted;
+end $$;
+
+-- ---------- Workout rules ----------
+
+create function private.check_workout() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if tg_op = 'INSERT' then
+    if new.workout_date not in (private.today(), private.today() - 1) then
+      raise exception 'You can only log today or yesterday.';
+    end if;
+    new.created_at := now();
+  end if;
+  if exists (select 1 from unnest(new.photos) p where p is null or not starts_with(p, new.user_id::text || '/')) then
+    raise exception 'A photo does not belong to this account.';
+  end if;
+  return new;
+end $$;
+
+create trigger check_workout before insert or update on public.workouts
+for each row execute function private.check_workout();
+
+-- ---------- Streaks ----------
+-- Two rest days in a row are fine and count towards the streak. Three kill it.
+-- An approved revival counts as an active day and bridges the gap; only the two
+-- allowed rest days inside that gap are counted.
+
+create function private.active_days(member uuid) returns setof date
+language sql stable security definer set search_path = '' as $$
+  select workout_date from public.workouts where user_id = member
+  union
+  select revive_date from public.revivals where user_id = member and status = 'approved'
+  order by 1
+$$;
+
+create function private.streak(member uuid) returns jsonb
+language plpgsql stable security definer set search_path = '' as $$
+declare
+  t date := private.today();
+  d date; prev date;
+  run int := 0; best int := 0; missed int; cur int := 0;
+  state text := 'none';
+  lost_day date; lost_len int; blocked_until date; pending boolean;
+begin
+  for d in select * from private.active_days(member) loop
+    if prev is not null and (d - prev <= 3 or exists (
+      select 1 from public.revivals r
+      where r.user_id = member and r.status = 'approved' and r.last_active = prev and r.revive_date >= d - 3
+    )) then
+      run := run + least(d - prev, 3);
+    else
+      run := 1;
+    end if;
+    best := greatest(best, run);
+    -- Died within the last 48 hours: today is the first or second day after the third miss.
+    if d in (t - 4, t - 5) then lost_day := d; lost_len := run + 2; end if;
+    prev := d;
+  end loop;
+
+  if prev is not null then
+    missed := t - 1 - prev;
+    if missed >= 3 then
+      state := 'broken';
+      best := greatest(best, run + 2);
+    else
+      state := case when prev = t then 'done' else 'alive' end;
+      cur := run + greatest(missed, 0);
+      best := greatest(best, cur);
+    end if;
+  end if;
+
+  if lost_day is not null and exists (
+    select 1 from private.active_days(member) a where a > lost_day and a <= lost_day + 3
+  ) then lost_day := null; end if;
+
+  select exists (select 1 from public.revivals where user_id = member and status = 'pending') into pending;
+  select max(revive_date) + 30 into blocked_until
+    from public.revivals where user_id = member and status = 'approved';
+
+  return jsonb_build_object(
+    'state', state, 'current', cur, 'best', best,
+    'rest_used', case when state = 'alive' then greatest(missed, 0) else 0 end,
+    'train_by', case when state in ('alive', 'done') then prev + 3 end,
+    'pending', pending,
+    'can_revive', lost_day is not null and not pending and (blocked_until is null or blocked_until <= t),
+    'lost_day', lost_day, 'lost_length', lost_len,
+    'revive_by', lost_day + 5,
+    'next_revival', case when blocked_until > t then blocked_until end
+  );
+end $$;
+
+create function public.get_board() returns jsonb
+language plpgsql stable security definer set search_path = '' as $$
+declare t date := private.today();
+begin
+  if not private.is_approved() then raise exception 'Waiting for approval.'; end if;
+  return jsonb_build_object('today', t, 'members', (
+    select jsonb_agg(jsonb_build_object(
+      'id', p.id, 'name', p.display_name, 'streak', private.streak(p.id),
+      'days', (
+        select jsonb_agg(jsonb_build_object(
+          'date', g.d::date,
+          'category', (select w.category from public.workouts w
+                       where w.user_id = p.id and w.workout_date = g.d::date order by w.created_at desc limit 1),
+          'revived', exists (select 1 from public.revivals r
+                       where r.user_id = p.id and r.status = 'approved' and r.revive_date = g.d::date)
+        ) order by g.d)
+        from generate_series(t - 13, t, interval '1 day') g(d))
+    ) order by (p.id = auth.uid()) desc, p.created_at)
+    from public.profiles p where p.status = 'approved'));
+end $$;
+
+create function public.submit_revival(proof text) returns void
+language plpgsql security definer set search_path = '' as $$
+declare s jsonb;
+begin
+  if not private.is_approved() then raise exception 'Waiting for approval.'; end if;
+  perform pg_advisory_xact_lock(720002, hashtext(auth.uid()::text));
+  s := private.streak(auth.uid());
+  if (s ->> 'pending')::boolean then raise exception 'Your last push-up proof is still waiting for review.'; end if;
+  if not (s ->> 'can_revive')::boolean then
+    raise exception 'There is no streak to revive. You get 48 hours after it dies, once every 30 days.';
+  end if;
+  if proof is null or not starts_with(proof, auth.uid()::text || '/') or not exists (
+    select 1 from storage.objects where bucket_id = 'media' and name = proof
+  ) then raise exception 'Upload a photo or video first.'; end if;
+  insert into public.revivals (user_id, last_active, revive_date, proof_path)
+  values (auth.uid(), (s ->> 'lost_day')::date, private.today(), proof);
+end $$;
+
+create function public.review_revival(target uuid, approve boolean) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not private.is_approved() then raise exception 'Waiting for approval.'; end if;
+  if approve is null then raise exception 'Choose approve or reject.'; end if;
+  update public.revivals
+    set status = case when approve then 'approved' else 'rejected' end, reviewed_by = auth.uid()
+    where id = target and status = 'pending' and user_id <> auth.uid();
+  if not found then raise exception 'That one is already reviewed, or it is your own.'; end if;
+end $$;
+
+-- ---------- Who can do what ----------
+
+alter table public.profiles enable row level security;
+alter table public.workouts enable row level security;
+alter table public.stickers enable row level security;
+alter table public.reactions enable row level security;
+alter table public.revivals enable row level security;
+
+revoke all on public.profiles, public.workouts, public.stickers, public.reactions, public.revivals
+  from public, anon, authenticated;
+grant select on public.profiles, public.workouts, public.stickers, public.reactions, public.revivals to authenticated;
+grant insert (id, workout_date, title, category, note, photos) on public.workouts to authenticated;
+grant update (title, category, note) on public.workouts to authenticated;
+grant insert (name, image_path) on public.stickers to authenticated;
+grant insert (workout_id, emoji, sticker_id) on public.reactions to authenticated;
+grant delete on public.workouts, public.stickers, public.reactions to authenticated;
+
+create policy "own profile, or approved members" on public.profiles for select to authenticated
+  using (id = auth.uid() or (status = 'approved' and private.is_approved()));
+
+create policy "members read" on public.workouts for select to authenticated using (private.is_approved());
+create policy "add own" on public.workouts for insert to authenticated
+  with check (user_id = auth.uid() and private.is_approved());
+create policy "edit own" on public.workouts for update to authenticated
+  using (user_id = auth.uid() and private.is_approved()) with check (user_id = auth.uid());
+create policy "delete own" on public.workouts for delete to authenticated
+  using (user_id = auth.uid() and private.is_approved());
+
+create policy "members read" on public.stickers for select to authenticated using (private.is_approved());
+create policy "add own" on public.stickers for insert to authenticated
+  with check (created_by = auth.uid() and private.is_approved() and starts_with(image_path, auth.uid()::text || '/'));
+create policy "delete own" on public.stickers for delete to authenticated
+  using (created_by = auth.uid() and private.is_approved());
+
+create policy "members read" on public.reactions for select to authenticated using (private.is_approved());
+create policy "react to others" on public.reactions for insert to authenticated
+  with check (user_id = auth.uid() and private.is_approved()
+    and exists (select 1 from public.workouts w where w.id = workout_id and w.user_id <> auth.uid()));
+create policy "delete own" on public.reactions for delete to authenticated
+  using (user_id = auth.uid() and private.is_approved());
+
+create policy "members read" on public.revivals for select to authenticated using (private.is_approved());
+
+revoke execute on all functions in schema private from public, anon, authenticated;
+grant execute on function private.is_approved(), private.is_owner() to authenticated;
+revoke execute on function public.list_accounts(), public.decide_account(uuid, boolean), public.get_board(),
+  public.submit_revival(text), public.review_revival(uuid, boolean) from public, anon;
+grant execute on function public.list_accounts(), public.decide_account(uuid, boolean), public.get_board(),
+  public.submit_revival(text), public.review_revival(uuid, boolean) to authenticated;
+
+-- ---------- Photo storage (private) ----------
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('media', 'media', false, 52428800, array[
+  'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'video/mp4', 'video/quicktime', 'video/webm']);
+
+create policy "spotter members read" on storage.objects for select to authenticated
+  using (bucket_id = 'media' and private.is_approved());
+create policy "spotter upload own" on storage.objects for insert to authenticated
+  with check (bucket_id = 'media' and private.is_approved() and (storage.foldername(name))[1] = auth.uid()::text);
+create policy "spotter delete own" on storage.objects for delete to authenticated
+  using (bucket_id = 'media' and private.is_approved() and (storage.foldername(name))[1] = auth.uid()::text);
+
+commit;

@@ -1,0 +1,108 @@
+// Runs against a LOCAL Supabase only (it wipes all accounts). See README.
+const src = require('node:fs').readFileSync(`${__dirname}/../vendor/supabase.js`, 'utf8');
+const { createClient } = new Function(`${src};return supabase`)();
+const { execFileSync } = require('child_process');
+const test = require('node:test'), assert = require('node:assert');
+const URL_ = 'http://127.0.0.1:54321', KEY = process.env.SUPABASE_KEY;
+const DB = 'postgresql://postgres:postgres@127.0.0.1:54322/postgres';
+const sql = q => execFileSync('psql', [DB, '-v', 'ON_ERROR_STOP=1', '-qAtc', q]).toString().trim();
+const setDay = n => sql(`create or replace function private.today() returns date language sql stable set search_path='' as $$ select date '2026-03-01' + ${n - 1} $$`);
+const day = n => new Date(Date.UTC(2026, 2, n)).toISOString().slice(0, 10);
+const client = () => createClient(URL_, KEY, { auth: { persistSession: false } });
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+async function join(name) {
+  const c = client();
+  const { data, error } = await c.auth.signUp({ email: `${name}@example.com`, password: 'password123', options: { data: { display_name: name } } });
+  assert.ifError(error); c.id = data.user.id; return c;
+}
+const log = (c, n, extra = {}) => c.from('workouts').insert({ workout_date: day(n), title: 'x', category: 'Push', ...extra }).select().single();
+const streak = async c => (await c.rpc('get_board')).data.members.find(m => m.id === c.id).streak;
+const upload = async c => { const p = `${c.id}/${Math.random()}.png`; const r = await c.storage.from('media').upload(p, png, { contentType: 'image/png' }); return { p, error: r.error }; };
+const wipeLogs = () => sql('delete from public.workouts; delete from public.revivals');
+let A, B, C;
+
+test.before(async () => { sql('delete from auth.users'); setDay(1); A = await join('ana'); B = await join('ben'); C = await join('cat'); });
+test.after(() => sql(`create or replace function private.today() returns date language sql stable set search_path='' as $$ select (now() at time zone 'Europe/London')::date $$`));
+
+test('pending accounts and signed-out visitors see nothing', async () => {
+  assert.ifError((await log(A, 1)).error);
+  const mine = await upload(A); assert.ifError(mine.error);
+  for (const c of [B, client()]) {
+    for (const t of ['workouts', 'stickers', 'reactions', 'revivals']) assert.ok(!(await c.from(t).select()).data?.length, t);
+    assert.ok((await c.rpc('get_board')).error);
+    assert.ok((await c.storage.from('media').createSignedUrl(mine.p, 60)).error);
+    assert.ok((await c.rpc('list_accounts')).error);
+  }
+  assert.deepEqual((await B.from('profiles').select()).data.map(p => p.id), [B.id]);
+  assert.ok((await log(B, 1)).error); assert.ok((await upload(B)).error);
+});
+test('nobody can approve themselves', async () => {
+  assert.ok((await B.rpc('decide_account', { target: B.id, approve: true })).error);
+  assert.ok((await B.from('profiles').update({ status: 'approved' }).eq('id', B.id)).error);
+});
+test('approving twice, even at once, leaves one member; third is refused', async () => {
+  const rs = await Promise.all([1, 2, 3, 4].map(() => A.rpc('decide_account', { target: B.id, approve: true })));
+  rs.forEach(r => assert.ifError(r.error));
+  assert.equal(sql("select count(*) from public.profiles where status='approved'"), '2');
+  assert.match((await A.rpc('decide_account', { target: C.id, approve: true })).error.message, /full/);
+  assert.ok((await client().auth.signUp({ email: 'BEN@example.com', password: 'password123' })).error);
+});
+test('only today and yesterday; date cannot be edited', async () => {
+  setDay(10);
+  assert.ok((await log(A, 8)).error); assert.ok((await log(A, 11)).error);
+  assert.ifError((await log(A, 9)).error);
+  const w = await log(A, 10); assert.ifError(w.error);
+  assert.ok((await A.from('workouts').update({ workout_date: day(1) }).eq('id', w.data.id)).error);
+  assert.ok((await log(A, 10, { category: 'Yoga' })).error);
+  assert.ok((await log(A, 10, { photos: [`${B.id}/x.png`] })).error);
+});
+test("you cannot change each other's workouts, and can react only to theirs", async () => {
+  const w = (await log(A, 10)).data;
+  assert.equal((await B.from('workouts').delete().eq('id', w.id).select()).data.length, 0);
+  assert.equal((await B.from('workouts').update({ title: 'hacked' }).eq('id', w.id).select()).data.length, 0);
+  const { p } = await upload(B);
+  const s = (await B.from('stickers').insert({ name: 'beast', image_path: p }).select().single()).data;
+  assert.ifError((await B.from('reactions').insert({ workout_id: w.id, sticker_id: s.id })).error);
+  assert.ifError((await B.from('reactions').insert({ workout_id: w.id, emoji: '🔥' })).error);
+  assert.ok((await B.from('reactions').insert({ workout_id: w.id, emoji: '🔥' })).error, 'duplicate');
+  assert.ok((await A.from('reactions').insert({ workout_id: w.id, emoji: '🔥' })).error, 'own workout');
+  assert.ok((await A.storage.from('media').createSignedUrl(p, 60)).data.signedUrl);
+});
+test('streak: yes no no yes lives and counts rest days', async () => {
+  wipeLogs(); setDay(1); await log(A, 1); assert.equal((await streak(A)).current, 1);
+  setDay(3); let s = await streak(A); assert.equal(s.state, 'alive'); assert.equal(s.rest_used, 1); assert.equal(s.current, 2);
+  setDay(4); s = await streak(A); assert.equal(s.current, 3); assert.equal(s.train_by, day(4));
+  await log(A, 4); s = await streak(A); assert.equal(s.state, 'done'); assert.equal(s.current, 4);
+});
+test('streak: yes no no no dies; late log for yesterday saves it', async () => {
+  wipeLogs(); setDay(1); await log(A, 1); setDay(5);
+  let s = await streak(A); assert.equal(s.state, 'broken'); assert.equal(s.current, 0); assert.equal(s.can_revive, true); assert.equal(s.lost_length, 3);
+  await log(A, 4); s = await streak(A); assert.equal(s.current, 4); assert.equal(s.can_revive, false);
+});
+test('revival: 48h window, buddy review, once per 30 days', async () => {
+  wipeLogs(); setDay(1); await log(A, 1);
+  setDay(4); const { p } = await upload(A); assert.ok((await A.rpc('submit_revival', { proof: p })).error, 'not dead yet');
+  setDay(7); assert.ok((await A.rpc('submit_revival', { proof: p })).error, 'too late');
+  setDay(6); await log(A, 6);
+  assert.ok((await A.rpc('submit_revival', { proof: `${A.id}/fake.png` })).error, 'no such upload');
+  assert.ifError((await A.rpc('submit_revival', { proof: p })).error);
+  assert.ok((await A.rpc('submit_revival', { proof: p })).error, 'already pending');
+  const r = (await B.from('revivals').select()).data[0];
+  assert.ok((await A.rpc('review_revival', { target: r.id, approve: true })).error, 'own proof');
+  assert.equal((await streak(A)).current, 1);
+  assert.ifError((await B.rpc('review_revival', { target: r.id, approve: true })).error);
+  let s = await streak(A); assert.equal(s.current, 4); assert.equal(s.state, 'done');
+  setDay(10); s = await streak(A); assert.equal(s.state, 'broken'); assert.equal(s.can_revive, false); assert.equal(s.next_revival, day(36));
+});
+test('rejected proof can be retried inside the window', async () => {
+  wipeLogs(); setDay(1); await log(A, 1); setDay(5); const { p } = await upload(A);
+  await A.rpc('submit_revival', { proof: p });
+  await B.rpc('review_revival', { target: (await B.from('revivals').select()).data[0].id, approve: false });
+  assert.equal((await streak(A)).can_revive, true);
+  assert.ifError((await A.rpc('submit_revival', { proof: p })).error);
+});
+test('removing someone cuts access straight away and frees the place', async () => {
+  assert.ifError((await A.rpc('decide_account', { target: B.id, approve: false })).error);
+  assert.equal((await B.from('workouts').select()).data.length, 0);
+  assert.ifError((await A.rpc('decide_account', { target: C.id, approve: true })).error);
+});
