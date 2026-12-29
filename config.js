@@ -2,6 +2,6 @@
 // the database rules decide who can see what. Never put the secret or
 // service_role key here.
 window.SPOTTER = {
-  url: '',
-  key: ''
+  url: 'https://kifomcdnjskunsgkopfk.supabase.co',
+  key: 'sb_publishable_J6ZXqTlBDWh8z_qMudiQIQ_uSz2LVl6'
 };
