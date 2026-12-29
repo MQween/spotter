@@ -92,12 +92,11 @@ async function shrink(file, max) {
   const img = await readImage(file), w = img.naturalWidth, h = img.naturalHeight, k = Math.min(1, max / Math.max(w, h));
   return draw(img, [0, 0, w, h], w * k, h * k, 'image/jpeg');
 }
-// The calendar shows many photos at once, so each workout also gets a small square copy.
+// The calendar shows many photos at once, so each workout also gets a small copy.
 const thumbOf = path => path.replace(/\.\w+$/, '-s.jpg');
 async function saveThumb(file, path) {
   try {
-    const img = await readImage(file), side = Math.min(img.naturalWidth, img.naturalHeight);
-    const blob = await draw(img, [(img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side], 300, 300, 'image/jpeg');
+    const blob = await shrink(file, 500);
     must(await db.storage.from('media').upload(thumbOf(path), blob, { contentType: blob.type, cacheControl: '31536000' }));
   } catch { /* the calendar falls back to the full photo */ }
 }
@@ -420,7 +419,7 @@ function calendarTab() {
   };
   const cell = n => {
     const date = `${month}-${String(n).padStart(2, '0')}`, said = [];
-    // You are always the top-left half and your buddy the bottom-right.
+    // On shared days you are always the bottom-left half and your buddy the top-right.
     const tiles = board.members.slice(0, 2).map((m, i) => {
       const all = monthWorkouts.filter(x => x.user_id === m.id && x.workout_date === date);
       const w = all.find(x => x.photos.length) || all[0];
@@ -431,8 +430,12 @@ function calendarTab() {
         url && h('img', { src: url, alt: '', draggable: false }));
     }).filter(Boolean);
     const split = tiles.length === 2;
-    if (split) tiles.push(h('span', { className: 'edges', innerHTML:
-      '<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="e0" d="M2 2H93L2 93Z"/><path class="e1" d="M98 98H7L98 7Z"/></svg>' }));
+    if (split) { // clipping cuts off normal borders, so draw both triangles' edges on top
+      const edges = h('span', { className: 'edges', innerHTML:
+        '<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path d="M3 8V97H92Z"/><path d="M8 3H97V92Z"/></svg>' });
+      edges.querySelectorAll('path').forEach((e, i) => { e.style.stroke = tiles[i].style.getPropertyValue('--c') || '#c9cbce'; });
+      tiles.push(edges);
+    }
     return h('button', {
       type: 'button', className: `${date === board.today ? 'today' : ''} ${split ? 'split' : ''}`, disabled: date > board.today,
       'aria-pressed': String(date === picked), ariaLabel: `${pretty(date)}. ${said.join(', ') || 'No workouts'}`,
@@ -448,8 +451,7 @@ function calendarTab() {
       h('h2', null, first.toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' })), next),
     h('div', { className: 'cal' }, ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => h('small', null, d)),
       Array.from({ length: blanks }, () => h('span')), Array.from({ length: total }, (_, i) => cell(i + 1))),
-    h('div', { className: 'key' }, board.members.slice(0, 2).map((m, i) => h('span', { className: `person-key who${i}` }, nameOf(m.id)))),
-    h('p', { className: 'dim small' }, 'Days without a photo show the category colour.'),
+    board.members.length > 1 && h('p', { className: 'dim small' }, `When you both train, you are bottom left and ${board.members[1].name} is top right.`),
     h('div', { className: 'key' }, Object.entries(COLOURS).map(([c, css]) => h('span', { className: 'tag', css }, c))),
     h('h2', { className: 'day' }, dayName(picked)),
     ...push.map(r => h('p', { className: 'dim' }, `${nameOf(r.user_id)} revived a streak with 100 push-ups.`)),
@@ -457,28 +459,52 @@ function calendarTab() {
   ].filter(Boolean);
 }
 
+// Reactions sit on the photo and slide in and out. Tucked-away ones stay that way until the app is reopened.
+const tucked = new Set();
+function tray(id, chips) {
+  const list = h('div', { className: 'stuck' }, chips);
+  const arrow = h('span'), toggle = h('button', { type: 'button', className: 'pull', onclick: () => {
+    if (!tucked.delete(id)) tucked.add(id);
+    show();
+  } }, arrow);
+  const el = h('div', { className: 'tray' }, list, toggle);
+  function show() {
+    const hide = tucked.has(id);
+    el.classList.toggle('in', hide); list.inert = hide;
+    arrow.textContent = hide ? '>' : '<';
+    toggle.ariaLabel = hide ? 'Show reactions' : 'Hide reactions';
+    toggle.ariaExpanded = String(!hide);
+  }
+  show();
+  return el;
+}
+
 function card(w) {
   const mine = w.user_id === me.id;
   const seen = new Map();
   for (const r of w.reactions) { const k = r.sticker_id; seen.set(k, [...(seen.get(k) || []), r]); }
+  const onPhoto = w.photos.length > 0;
   const chips = [...seen.values()].filter(rs => stickers.some(s => s.id === rs[0].sticker_id)).map(rs => {
     const st = stickers.find(s => s.id === rs[0].sticker_id), own = rs.find(r => r.user_id === me.id);
-    const inside = [h('img', { className: 'sticker', src: src(st.image_path), alt: st.name }), h('span', null, rs.map(r => nameOf(r.user_id)).join(', '))];
-    if (mine) return h('span', { className: 'chip' }, inside);
+    const who = rs.map(r => nameOf(r.user_id)).join(', '), label = `${st.name}, from ${who}`;
+    const inside = [h('img', { className: 'sticker', src: src(st.image_path), alt: label }), !onPhoto && h('span', null, who)].filter(Boolean);
+    if (mine) return h('span', { className: 'chip', title: label }, inside);
     const b = button('', () => react(w, st.id), `chip ${own ? 'mine' : ''}`);
-    b.append(...inside); b.title = own ? 'Remove reaction' : 'React';
+    b.append(...inside); b.title = own ? `Remove ${st.name}` : `React with ${st.name}`;
     return b;
   });
   return h('article', { className: 'card' },
-    w.photos.length > 0 && h('div', { className: 'photos' }, w.photos.map((p, i) => h('button', {
-      type: 'button', ariaLabel: `Open photo ${i + 1} of ${w.photos.length}`,
-      onclick: () => dialog(w.title, h('img', { src: src(p), alt: w.title }), 'photo')
-    }, h('img', { src: src(p), alt: '', loading: 'lazy' })))),
+    onPhoto && h('div', { className: 'shot' },
+      h('div', { className: 'photos' }, w.photos.map((p, i) => h('button', {
+        type: 'button', ariaLabel: `Open photo ${i + 1} of ${w.photos.length}`,
+        onclick: () => dialog(w.title, h('img', { src: src(p), alt: w.title }), 'photo')
+      }, h('img', { src: src(p), alt: '', loading: 'lazy' })))),
+      chips.length > 0 && tray(w.id, chips)),
     h('div', { className: 'body' },
       h('div', { className: 'row' }, h('span', { className: 'tag', css: COLOURS[w.category] }, w.category),
         h('span', { className: 'dim' }, nameOf(w.user_id) + (w.photos.length > 1 ? `, ${w.photos.length} photos` : ''))),
       h('h3', null, w.title), w.note && h('p', { className: 'note' }, w.note),
-      h('div', { className: 'row' }, chips, !mine && button('React', () => reactBox(w))),
+      h('div', { className: 'row' }, !onPhoto && chips, !mine && button('React', () => reactBox(w))),
       mine && h('div', { className: 'row' }, button('Edit', () => workoutForm(w), 'quiet'), button('Delete', () => confirmBox('Delete workout?',
         'It disappears for both of you, along with its photos and reactions. If it was your only workout that day, your streak may change.', 'Delete', async () => {
           must(await db.from('workouts').delete().eq('id', w.id));
