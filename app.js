@@ -74,23 +74,100 @@ function confirmBox(title, text, yes, fn) {
 
 // ---------- Pictures ----------
 
-async function shrink(file, max, type) {
-  if (type === 'sticker' && file.type === 'image/gif') {
-    if (file.size > 2 * 1024 * 1024) throw new Error('That GIF is over 2 MB. Pick a smaller one.');
-    return file; // keep it moving
-  }
-  const img = new Image(), src = URL.createObjectURL(file);
+async function readImage(file) {
+  const img = new Image(), url = URL.createObjectURL(file);
+  try { img.src = url; await img.decode(); return img; }
+  catch { throw new Error(`Your browser can't read "${file.name}". Try a JPG or PNG.`); }
+  finally { URL.revokeObjectURL(url); }
+}
+async function draw(img, [x, y, w, h], outW, outH, type) {
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(outW)); c.height = Math.max(1, Math.round(outH));
+  c.getContext('2d').drawImage(img, x, y, w, h, 0, 0, c.width, c.height);
+  const blob = await new Promise(r => c.toBlob(r, type, 0.82));
+  if (!blob) throw new Error("That picture couldn't be processed. Try a smaller one.");
+  return blob;
+}
+async function shrink(file, max) {
+  const img = await readImage(file), w = img.naturalWidth, h = img.naturalHeight, k = Math.min(1, max / Math.max(w, h));
+  return draw(img, [0, 0, w, h], w * k, h * k, 'image/jpeg');
+}
+// The calendar shows many photos at once, so each workout also gets a small square copy.
+const thumbOf = path => path.replace(/\.\w+$/, '-s.jpg');
+async function saveThumb(file, path) {
   try {
-    img.src = src;
-    await img.decode();
-    const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
-    const c = h('canvas', { width: Math.max(1, Math.round(img.naturalWidth * k)), height: Math.max(1, Math.round(img.naturalHeight * k)) });
-    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-    const blob = await new Promise(r => c.toBlob(r, type === 'sticker' ? 'image/png' : 'image/jpeg', 0.82));
-    if (!blob) throw 0;
-    return blob;
-  } catch { throw new Error(`Your browser can't read "${file.name}". Try a JPG or PNG.`); }
-  finally { URL.revokeObjectURL(src); }
+    const img = await readImage(file), side = Math.min(img.naturalWidth, img.naturalHeight);
+    const blob = await draw(img, [(img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side], 300, 300, 'image/jpeg');
+    must(await db.storage.from('media').upload(thumbOf(path), blob, { contentType: blob.type, cacheControl: '31536000' }));
+  } catch { /* the calendar falls back to the full photo */ }
+}
+
+// Round crop: drag to move, pinch or use the slider to zoom, arrow keys also move.
+function cropper() {
+  const VIEW = 240, touches = new Map();
+  let img, gif, zoom = 1, x = 0, y = 0, gap = 0;
+  const pic = h('img', { alt: '', draggable: false });
+  const view = h('div', { className: 'crop', tabIndex: 0, role: 'application', ariaLabel: 'Crop. Arrow keys move the picture.' }, pic);
+  const slider = h('input', { id: 'szoom', type: 'range', min: 1, max: 4, step: 0.01, value: 1 });
+  const zoomRow = h('label', null, 'Zoom', slider);
+  const hint = h('p', { className: 'dim' });
+  const el = h('div', { className: 'cropbox', hidden: true }, view, hint, zoomRow);
+  const base = () => VIEW / Math.min(img.naturalWidth, img.naturalHeight);
+  function place() {
+    const k = base() * zoom, w = img.naturalWidth * k, t = img.naturalHeight * k;
+    x = Math.min(0, Math.max(VIEW - w, x)); y = Math.min(0, Math.max(VIEW - t, y)); // never show a gap
+    Object.assign(pic.style, { width: `${w}px`, height: `${t}px`, transform: `translate(${x}px, ${y}px)` });
+  }
+  function setZoom(z) { // keeps the middle of the circle still
+    z = Math.min(4, Math.max(1, z));
+    x = VIEW / 2 - (VIEW / 2 - x) * z / zoom; y = VIEW / 2 - (VIEW / 2 - y) * z / zoom;
+    zoom = z; slider.value = z; place();
+  }
+  const spread = () => { const [a, b] = [...touches.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+  slider.oninput = () => setZoom(+slider.value);
+  view.onpointerdown = e => {
+    if (gif || !img) return;
+    view.setPointerCapture(e.pointerId); touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (touches.size === 2) gap = spread();
+  };
+  view.onpointermove = e => {
+    const was = touches.get(e.pointerId);
+    if (!was) return;
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    x += (e.clientX - was.x) / touches.size; y += (e.clientY - was.y) / touches.size;
+    if (touches.size === 2) { const now = spread(); if (gap) setZoom(zoom * now / gap); gap = now; }
+    place();
+  };
+  view.onpointerup = view.onpointercancel = e => touches.delete(e.pointerId);
+  view.onkeydown = e => {
+    const step = { ArrowLeft: [-8, 0], ArrowRight: [8, 0], ArrowUp: [0, -8], ArrowDown: [0, 8] }[e.key];
+    if (!step || gif || !img) return;
+    e.preventDefault(); x += step[0]; y += step[1]; place();
+  };
+  return {
+    el,
+    async open(file) {
+      el.hidden = true; img = null; gif = null; touches.clear();
+      if (!file) return;
+      const loaded = await readImage(file);
+      URL.revokeObjectURL(pic.src); pic.src = URL.createObjectURL(file);
+      if (file.type === 'image/gif') gif = file;
+      img = loaded; zoom = 1; slider.value = 1;
+      x = (VIEW - img.naturalWidth * base()) / 2; y = (VIEW - img.naturalHeight * base()) / 2;
+      zoomRow.hidden = Boolean(gif);
+      hint.textContent = gif ? 'GIFs keep moving, so they use the middle of the picture.' : 'Drag to move. Pinch or use the slider to zoom.';
+      el.hidden = false; place();
+    },
+    async result() {
+      if (!img) throw new Error('Choose a picture first.');
+      if (gif) {
+        if (gif.size > 2 * 1024 * 1024) throw new Error('That GIF is over 2 MB. Pick a smaller one.');
+        return gif;
+      }
+      const k = base() * zoom;
+      return draw(img, [-x / k, -y / k, VIEW / k, VIEW / k], 320, 320, 'image/png');
+    }
+  };
 }
 async function upload(blob, folder) {
   if (blob.size > MAX_UPLOAD) throw new Error('That file is over 50 MB. Trim the video or use a photo.');
@@ -151,7 +228,7 @@ async function loadMonth() {
     db.from('revivals').select('user_id, revive_date').eq('status', 'approved').gte('revive_date', from).lte('revive_date', to)
   ]);
   monthWorkouts = must(w); monthRevivals = must(r);
-  await signUrls(monthWorkouts.flatMap(x => x.photos));
+  await signUrls(monthWorkouts.flatMap(x => x.photos.length ? [...x.photos, thumbOf(x.photos[0])] : []));
 }
 let loading = null;
 function refresh() { return loading ||= load().finally(() => { loading = null; }); }
@@ -336,8 +413,6 @@ function workoutsTab() {
 function calendarTab() {
   const first = new Date(month + '-01T00:00Z'), blanks = (first.getUTCDay() + 6) % 7;
   const total = +shift(nextMonth(month, 1) + '-01', -1).slice(8);
-  // First letter of each name, or two if they share it.
-  const initial = m => m.name.slice(0, board.members.some(o => o !== m && o.name[0] === m.name[0]) ? 2 : 1);
   const move = n => async () => {
     month = nextMonth(month, n);
     picked = month === board.today.slice(0, 7) ? board.today : `${month}-01`;
@@ -345,18 +420,24 @@ function calendarTab() {
   };
   const cell = n => {
     const date = `${month}-${String(n).padStart(2, '0')}`, said = [];
-    const marks = board.members.map(m => {
-      const w = monthWorkouts.find(x => x.user_id === m.id && x.workout_date === date);
-      const push = !w && monthRevivals.some(r => r.user_id === m.id && r.revive_date === date);
-      if (!w && !push) return h('span', { className: 'mark' });
-      said.push(`${m.name}: ${w ? w.category : '100 push-ups'}`);
-      return h('span', { className: `mark on ${push ? 'revived' : ''}`, css: w && COLOURS[w.category] }, initial(m));
-    });
+    // You are always the top-left half and your buddy the bottom-right.
+    const tiles = board.members.slice(0, 2).map((m, i) => {
+      const all = monthWorkouts.filter(x => x.user_id === m.id && x.workout_date === date);
+      const w = all.find(x => x.photos.length) || all[0];
+      if (!w && !monthRevivals.some(r => r.user_id === m.id && r.revive_date === date)) return null;
+      said.push(`${nameOf(m.id)}: ${w ? w.category : '100 push-ups'}`);
+      const url = w?.photos.length > 0 && (src(thumbOf(w.photos[0])) || src(w.photos[0]));
+      return h('span', { className: `tile who${i} ${w ? '' : 'revived'}`, css: w && COLOURS[w.category] },
+        url && h('img', { src: url, alt: '', draggable: false }));
+    }).filter(Boolean);
+    const split = tiles.length === 2;
+    if (split) tiles.push(h('span', { className: 'edges', innerHTML:
+      '<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="e0" d="M2 2H93L2 93Z"/><path class="e1" d="M98 98H7L98 7Z"/></svg>' }));
     return h('button', {
-      type: 'button', className: date === board.today ? 'today' : '', disabled: date > board.today,
+      type: 'button', className: `${date === board.today ? 'today' : ''} ${split ? 'split' : ''}`, disabled: date > board.today,
       'aria-pressed': String(date === picked), ariaLabel: `${pretty(date)}. ${said.join(', ') || 'No workouts'}`,
       onclick: () => { picked = date; renderMain(); }
-    }, String(n), marks);
+    }, tiles, h('b', null, String(n)));
   };
   const list = monthWorkouts.filter(w => w.workout_date === picked);
   const push = monthRevivals.filter(r => r.revive_date === picked);
@@ -367,6 +448,8 @@ function calendarTab() {
       h('h2', null, first.toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' })), next),
     h('div', { className: 'cal' }, ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => h('small', null, d)),
       Array.from({ length: blanks }, () => h('span')), Array.from({ length: total }, (_, i) => cell(i + 1))),
+    h('div', { className: 'key' }, board.members.slice(0, 2).map((m, i) => h('span', { className: `person-key who${i}` }, nameOf(m.id)))),
+    h('p', { className: 'dim small' }, 'Days without a photo show the category colour.'),
     h('div', { className: 'key' }, Object.entries(COLOURS).map(([c, css]) => h('span', { className: 'tag', css }, c))),
     h('h2', { className: 'day' }, dayName(picked)),
     ...push.map(r => h('p', { className: 'dim' }, `${nameOf(r.user_id)} revived a streak with 100 push-ups.`)),
@@ -380,7 +463,7 @@ function card(w) {
   for (const r of w.reactions) { const k = r.sticker_id; seen.set(k, [...(seen.get(k) || []), r]); }
   const chips = [...seen.values()].filter(rs => stickers.some(s => s.id === rs[0].sticker_id)).map(rs => {
     const st = stickers.find(s => s.id === rs[0].sticker_id), own = rs.find(r => r.user_id === me.id);
-    const inside = [h('img', { src: src(st.image_path), alt: st.name }), h('span', null, rs.map(r => nameOf(r.user_id)).join(', '))];
+    const inside = [h('img', { className: 'sticker', src: src(st.image_path), alt: st.name }), h('span', null, rs.map(r => nameOf(r.user_id)).join(', '))];
     if (mine) return h('span', { className: 'chip' }, inside);
     const b = button('', () => react(w, st.id), `chip ${own ? 'mine' : ''}`);
     b.append(...inside); b.title = own ? 'Remove reaction' : 'React';
@@ -399,7 +482,7 @@ function card(w) {
       mine && h('div', { className: 'row' }, button('Edit', () => workoutForm(w), 'quiet'), button('Delete', () => confirmBox('Delete workout?',
         'It disappears for both of you, along with its photos and reactions. If it was your only workout that day, your streak may change.', 'Delete', async () => {
           must(await db.from('workouts').delete().eq('id', w.id));
-          await removeFiles(w.photos); await reload();
+          await removeFiles(w.photos.length ? [...w.photos, thumbOf(w.photos[0])] : []); await reload();
         }), 'quiet'))));
 }
 
@@ -422,8 +505,10 @@ function workoutForm(w) {
           if (files.files.length > 4) throw new Error('Up to 4 photos per workout.');
           const blobs = [];
           for (const x of files.files) blobs.push(await shrink(x, 1600));
-          await uploadThen(blobs, 'workouts', async photos =>
-            must(await db.from('workouts').insert({ ...row, workout_date: f.get('date'), photos })));
+          await uploadThen(blobs, 'workouts', async photos => {
+            must(await db.from('workouts').insert({ ...row, workout_date: f.get('date'), photos }));
+            if (photos.length) await saveThumb(files.files[0], photos[0]);
+          });
         }
         d.close(); toast(w ? 'Saved.' : 'Workout logged.'); await reload();
       });
@@ -453,7 +538,7 @@ function reactBox(w) {
   const d = dialog('React', h('div', { className: 'stack' },
     h('div', { className: 'grid' }, stickers.map(s => {
       const b = button('', async () => { await react(w, s.id); d.close(); }, w.reactions.some(r => r.user_id === me.id && r.sticker_id === s.id) ? 'mine' : '');
-      b.append(h('img', { src: src(s.image_path), alt: '' }), h('small', null, s.name));
+      b.append(h('img', { className: 'sticker', src: src(s.image_path), alt: '' }), h('small', null, s.name));
       return b;
     })),
     button('Make a new reaction', () => { d.close(); stickerForm(w); })));
@@ -462,18 +547,14 @@ function reactBox(w) {
 function stickerForm(w) {
   const name = h('input', { id: 'sname', required: true, maxLength: 24 });
   const file = h('input', { id: 'sfile', type: 'file', accept: 'image/*', required: true });
-  const preview = h('img', { className: 'preview', alt: 'Preview', hidden: true });
-  file.onchange = () => {
-    URL.revokeObjectURL(preview.src);
-    preview.hidden = !file.files[0];
-    if (file.files[0]) preview.src = URL.createObjectURL(file.files[0]);
-  };
+  const crop = cropper();
+  file.onchange = () => crop.open(file.files[0]).catch(e => { file.value = ''; toast(e.message); });
   const form = h('form', {
     onsubmit: e => {
       e.preventDefault();
       act(form.querySelector('.primary'), async () => {
         if (!name.value.trim()) throw new Error('Name your reaction.');
-        const blob = await shrink(file.files[0], 320, 'sticker');
+        const blob = await crop.result();
         const s = await uploadThen([blob], 'stickers', async ([p]) =>
           must(await db.from('stickers').insert({ name: name.value.trim(), image_path: p }).select().single()));
         d.close();
@@ -481,7 +562,7 @@ function stickerForm(w) {
       });
     }
   }, h('p', { className: 'dim' }, 'You can both use every reaction either of you makes.'),
-    h('label', null, 'Picture or GIF', file), preview, h('label', null, 'Name', name),
+    h('label', null, 'Picture or GIF', file), crop.el, h('label', null, 'Name', name),
     h('button', { className: 'primary' }, w ? 'Create and react' : 'Create reaction'));
   const d = dialog('Make a reaction', form);
 }
@@ -490,7 +571,7 @@ function reactionsTab() {
     h('div', { className: 'month' }, h('h2', null, 'Your reactions'), button('Make a reaction', () => stickerForm(), 'primary')),
     stickers.length
       ? h('div', { className: 'library' }, stickers.map(s => h('article', { className: 'card' },
-        h('img', { src: src(s.image_path), alt: '' }), h('h3', null, s.name), h('p', { className: 'dim' }, `Made by ${s.created_by === me.id ? 'you' : nameOf(s.created_by)}`),
+        h('img', { className: 'sticker', src: src(s.image_path), alt: '' }), h('h3', null, s.name), h('p', { className: 'dim' }, `Made by ${s.created_by === me.id ? 'you' : nameOf(s.created_by)}`),
         s.created_by === me.id && button('Delete', () => confirmBox(`Delete "${s.name}"?`, 'It also disappears from every workout it was used on.', 'Delete', async () => {
           must(await db.from('stickers').delete().eq('id', s.id));
           await removeFiles([s.image_path]); await reload();
