@@ -107,7 +107,7 @@ test('gyms are shared, unique, and only their maker can delete them', async () =
   assert.equal((await C.from('gyms').select()).data.length, 0);
   assert.ok((await C.from('gyms').insert({ name: 'x' })).error);
   setDay(20);
-  const w = await log(B, 20, { gym_id: g.data.id, intensity: 'CHILLING', together: true }); assert.ifError(w.error);
+  const w = await log(B, 20, { gym_id: g.data.id, intensity: 'Chilling!!', together: true }); assert.ifError(w.error);
   assert.ok((await log(B, 20, { intensity: 'max' })).error);
   assert.equal((await A.from('workouts').select().eq('workout_date', day(20)).eq('user_id', A.id)).data.length, 0, 'together never logs for the other person');
   assert.ifError((await A.from('gyms').delete().eq('id', g.data.id)).error);

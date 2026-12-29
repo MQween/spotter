@@ -354,7 +354,7 @@ create unique index gym_names on public.gyms (lower(btrim(name)));
 
 alter table public.workouts
   add column gym_id uuid references public.gyms(id) on delete set null,
-  add column intensity text check (intensity in ('CHILLING', 'maintenance', 'light weight baby')),
+  add column intensity text check (intensity in ('Chilling!!', 'Maintenance', 'Light Weight Baby')),
   add column together boolean not null default false;
 
 -- The streak badge: the newest approved one is in use. Whoever didn't upload it decides.

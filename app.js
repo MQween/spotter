@@ -19,7 +19,7 @@ const COLOURS = {
   'Push': '#e5383b', 'Pull': '#3b82e0', 'Legs': '#f2c230', 'Upper Body': '#f07f3c',
   'Lower Body': '#46a758', 'Full Body': '#f3f1ec', 'Arms': '#c06be0', 'Other': '#8b9096'
 };
-const INTENSITY = ['CHILLING', 'maintenance', 'light weight baby'];
+const INTENSITY = ['Chilling!!', 'Maintenance', 'Light Weight Baby'];
 const PEOPLE = ['#3987e5', '#d95926']; // chart colours for you and your buddy, checked for colour blindness
 const MAX_UPLOAD = 50 * 1024 * 1024;
 const PAGE = 20;
@@ -734,6 +734,26 @@ function gymsPart() {
       : h('p', { className: 'empty' }, 'No gyms yet. Add the ones you use and pick them when you log.')
   ];
 }
+function passwordForm() {
+  const field = (id, label, autocomplete, minLength) => h('label', null, label, h('input', { id, type: 'password', required: true, autocomplete, minLength }));
+  const form = h('form', { onsubmit: e => {
+    e.preventDefault();
+    act(form.querySelector('.primary'), async () => {
+      const [now, next, again] = [...form.querySelectorAll('input[type=password]')].map(i => i.value);
+      if (next !== again) throw new Error("The new passwords don't match.");
+      if (next === now) throw new Error('Pick a password you are not using now.');
+      const { error } = await db.auth.signInWithPassword({ email: me.email, password: now });
+      if (error) throw error.code === 'invalid_credentials' ? new Error('Your current password is wrong.') : error;
+      must(await db.auth.updateUser({ password: next }));
+      await db.auth.signOut({ scope: 'others' }); // other devices need the new password
+      d.close(); toast('Password changed.');
+    });
+  } }, h('input', { type: 'email', value: me.email, autocomplete: 'username', hidden: true, readOnly: true }), // so password managers update the right login
+    field('pwnow', 'Current password', 'current-password', 1), field('pwnew', 'New password (at least 8 characters)', 'new-password', 8), field('pwagain', 'New password again', 'new-password', 8),
+    h('p', { className: 'dim' }, 'This signs you out on your other devices.'),
+    h('button', { className: 'primary' }, 'Change password'));
+  const d = dialog('Change password', form);
+}
 function accountPart() {
   const picture = async avatar_path => {
     const old = me.avatar_path;
@@ -747,6 +767,7 @@ function accountPart() {
       me.avatar_path && button('Remove picture', async () => { await picture(null); await reload(); }),
       button('Change name', () => textForm('Change name', 'Your name', me.display_name, 30, 'Save name', async display_name =>
         must(await db.from('profiles').update({ display_name }).eq('id', me.id)))),
+      button('Change password', passwordForm),
       me.is_owner && button('People', peopleBox), button('Sign out', signOut))
   ];
 }
