@@ -29,7 +29,9 @@ To install it on a phone, open the site and choose **Add to Home Screen**.
 
 ## Forgotten password
 
-The app has no reset screen yet. Run this in the SQL Editor with the right email and a temporary password:
+**Forgot password?** on the sign-in screen emails a reset link. It only works if **Site URL** is set as in step 3. Supabase's built-in mailer sends very few emails an hour.
+
+If the email never arrives, run this in the SQL Editor with the right email and a temporary password:
 
 ```sql
 update auth.users

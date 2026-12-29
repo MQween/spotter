@@ -24,6 +24,9 @@ const PEOPLE = ['#3987e5', '#d95926']; // chart colours for you and your buddy, 
 const MAX_UPLOAD = 50 * 1024 * 1024;
 const PAGE = 20;
 
+// Set when the page was opened from an email link. Read before Supabase clears the address.
+const link = new URLSearchParams(location.hash.slice(1));
+let resetting = link.get('type') === 'recovery' && link.has('access_token');
 const cfg = window.SPOTTER || {};
 const db = cfg.url && cfg.key ? supabase.createClient(cfg.url, cfg.key) : null;
 let me = null, board = null, workouts = [], stickers = [], revivals = [], accounts = [], limit = PAGE, hasMore = false;
@@ -297,7 +300,43 @@ function renderGate(signup = false) {
     h('button', { className: 'primary' }, signup ? 'Create account' : 'Sign in'));
   app.replaceChildren(h('div', { className: 'gate' },
     h('div', null, h('h1', null, 'Spotter'), h('p', { className: 'dim' }, 'Log workouts. Keep the streak alive.')),
-    form, button(signup ? 'I already have an account' : 'Create an account', () => renderGate(!signup), 'quiet')));
+    form, !signup && button('Forgot password?', () => renderForgot(form.querySelector('#email').value), 'quiet'),
+    button(signup ? 'I already have an account' : 'Create an account', () => renderGate(!signup), 'quiet')));
+}
+function renderForgot(email = '') {
+  const form = h('form', { onsubmit: e => {
+    e.preventDefault();
+    act(form.querySelector('.primary'), async () => {
+      const to = form.querySelector('input').value.trim();
+      const { error } = await db.auth.resetPasswordForEmail(to, { redirectTo: location.origin + location.pathname });
+      if (error) throw error.status === 429 ? new Error('Too many emails sent. Wait an hour and try again.') : error;
+      // Says the same whether or not the account exists, so nobody can check who has one.
+      app.replaceChildren(h('div', { className: 'gate' }, h('h1', null, 'Check your email'),
+        h('p', null, `If ${to} has an account, a link to set a new password is on its way. Look in spam if it isn't there.`),
+        h('p', { className: 'dim' }, 'The link opens in your browser. Set the new password there, then sign in to the app with it.'),
+        button('Back to sign in', () => renderGate(), 'primary')));
+    });
+  } }, h('label', null, 'Email', h('input', { id: 'email', type: 'email', required: true, autocomplete: 'email', value: email })),
+    h('button', { className: 'primary' }, 'Send reset link'));
+  app.replaceChildren(h('div', { className: 'gate' }, h('div', null, h('h1', null, 'Forgot password'),
+    h('p', { className: 'dim' }, "We'll email you a link to set a new one.")), form, button('Back to sign in', () => renderGate(), 'quiet')));
+}
+function renderReset(user) {
+  const field = (id, label) => h('label', null, label, h('input', { id, type: 'password', required: true, autocomplete: 'new-password', minLength: 8 }));
+  const form = h('form', { onsubmit: e => {
+    e.preventDefault();
+    act(form.querySelector('.primary'), async () => {
+      const [next, again] = [...form.querySelectorAll('input[type=password]')].map(i => i.value);
+      if (next !== again) throw new Error("The passwords don't match.");
+      must(await db.auth.updateUser({ password: next }));
+      await db.auth.signOut({ scope: 'others' });
+      resetting = false; me = { id: user.id, email: user.email };
+      toast('Password changed.'); await reload();
+    });
+  } }, h('input', { type: 'email', value: user.email, autocomplete: 'username', hidden: true, readOnly: true }),
+    field('pwnew', 'New password (at least 8 characters)'), field('pwagain', 'New password again'),
+    h('button', { className: 'primary' }, 'Save new password'));
+  app.replaceChildren(h('div', { className: 'gate' }, h('div', null, h('h1', null, 'New password'), h('p', { className: 'dim' }, user.email)), form));
 }
 function renderCheckEmail(email) {
   app.replaceChildren(h('div', { className: 'gate' }, h('h1', null, 'Check your email'),
@@ -867,8 +906,12 @@ if (!db) {
       if (me || event === 'INITIAL_SESSION') {
         me = null; urls.clear(); limit = PAGE; tab = 'workouts'; section = 'reactions'; month = picked = '';
         document.querySelectorAll('dialog').forEach(d => d.close());
+        resetting = false;
         renderGate();
+        if (link.has('error')) { toast('That link has expired or was already used. Ask for a new one.'); link.delete('error'); }
       }
+    } else if (resetting) {
+      if (!document.getElementById('pwnew')) renderReset(session.user);
     } else if (me?.id !== session.user.id) { me = { id: session.user.id, email: session.user.email }; reload().catch(failed); }
   }));
   document.addEventListener('visibilitychange', quietRefresh);
