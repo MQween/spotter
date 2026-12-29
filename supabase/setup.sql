@@ -56,11 +56,8 @@ create table public.reactions (
   id uuid primary key default gen_random_uuid(),
   workout_id uuid not null references public.workouts(id) on delete cascade,
   user_id uuid not null default auth.uid() references public.profiles(id) on delete cascade,
-  emoji text check (emoji in ('💪', '🔥', '👏', '😂', '💀', '🐐')),
-  sticker_id uuid references public.stickers(id) on delete cascade,
+  sticker_id uuid not null references public.stickers(id) on delete cascade,
   created_at timestamptz not null default now(),
-  check (num_nonnulls(emoji, sticker_id) = 1),
-  unique (workout_id, user_id, emoji),
   unique (workout_id, user_id, sticker_id)
 );
 
@@ -111,12 +108,12 @@ for each row execute function private.handle_new_user();
 
 -- Owner only: everyone else's account, with the email so the owner can tell who it is.
 create function public.list_accounts()
-returns table (id uuid, display_name text, email text, status text, created_at timestamptz)
+returns table (id uuid, display_name text, email text, verified boolean, status text, created_at timestamptz)
 language plpgsql stable security definer set search_path = '' as $$
 begin
   if not private.is_owner() then raise exception 'Only the owner can see accounts.'; end if;
   return query
-    select p.id, p.display_name, u.email::text, p.status, p.created_at
+    select p.id, p.display_name, u.email::text, u.email_confirmed_at is not null, p.status, p.created_at
     from public.profiles p join auth.users u on u.id = p.id
     where not p.is_owner order by p.created_at;
 end $$;
@@ -295,7 +292,7 @@ grant select on public.profiles, public.workouts, public.stickers, public.reacti
 grant insert (id, workout_date, title, category, note, photos) on public.workouts to authenticated;
 grant update (title, category, note) on public.workouts to authenticated;
 grant insert (name, image_path) on public.stickers to authenticated;
-grant insert (workout_id, emoji, sticker_id) on public.reactions to authenticated;
+grant insert (workout_id, sticker_id) on public.reactions to authenticated;
 grant delete on public.workouts, public.stickers, public.reactions to authenticated;
 
 create policy "own profile, or approved members" on public.profiles for select to authenticated

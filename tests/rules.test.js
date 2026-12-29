@@ -63,9 +63,8 @@ test("you cannot change each other's workouts, and can react only to theirs", as
   const { p } = await upload(B);
   const s = (await B.from('stickers').insert({ name: 'beast', image_path: p }).select().single()).data;
   assert.ifError((await B.from('reactions').insert({ workout_id: w.id, sticker_id: s.id })).error);
-  assert.ifError((await B.from('reactions').insert({ workout_id: w.id, emoji: '🔥' })).error);
-  assert.ok((await B.from('reactions').insert({ workout_id: w.id, emoji: '🔥' })).error, 'duplicate');
-  assert.ok((await A.from('reactions').insert({ workout_id: w.id, emoji: '🔥' })).error, 'own workout');
+  assert.ok((await B.from('reactions').insert({ workout_id: w.id, sticker_id: s.id })).error, 'duplicate');
+  assert.ok((await A.from('reactions').insert({ workout_id: w.id, sticker_id: s.id })).error, 'own workout');
   assert.ok((await A.storage.from('media').createSignedUrl(p, 60)).data.signedUrl);
 });
 test('streak: yes no no yes lives and counts rest days', async () => {

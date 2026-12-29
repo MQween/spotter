@@ -17,7 +17,7 @@ These rules live in the database, so changing the page's code in a browser can't
 
 1. Create a project at supabase.com. Pick the London region.
 2. Open **SQL Editor**, paste all of `supabase/setup.sql` and run it once.
-3. In **Authentication > Sign In / Providers > Email**, turn off **Confirm email**. Supabase's built-in mailer only sends to members of your Supabase team, so your buddy would never get the link.
+3. In **Authentication > URL Configuration**, set **Site URL** to the address of your site, so the confirmation email links back to it.
 4. Copy the project URL and the publishable key into `config.js`. Never use the secret or service_role key.
 5. In GitHub, open **Settings > Pages** and deploy from the `main` branch, root folder.
 6. Open the site and create **your** account before sharing the link, because the first account is the owner.
@@ -26,7 +26,7 @@ To install it on a phone, open the site and choose **Add to Home Screen**.
 
 ## Forgotten password
 
-There is no reset email while the built-in mailer is in use. Run this in the SQL Editor with the right email and a temporary password:
+The app has no reset screen yet. Run this in the SQL Editor with the right email and a temporary password:
 
 ```sql
 update auth.users
