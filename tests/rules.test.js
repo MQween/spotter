@@ -100,6 +100,42 @@ test('rejected proof can be retried inside the window', async () => {
   assert.equal((await streak(A)).can_revive, true);
   assert.ifError((await A.rpc('submit_revival', { proof: p })).error);
 });
+test('gyms are shared, unique, and only their maker can delete them', async () => {
+  const g = await A.from('gyms').insert({ name: 'PureGym' }).select().single(); assert.ifError(g.error);
+  assert.ok((await B.from('gyms').insert({ name: ' puregym ' })).error, 'same name');
+  assert.equal((await B.from('gyms').delete().eq('id', g.data.id).select()).data.length, 0);
+  assert.equal((await C.from('gyms').select()).data.length, 0);
+  assert.ok((await C.from('gyms').insert({ name: 'x' })).error);
+  setDay(20);
+  const w = await log(B, 20, { gym_id: g.data.id, intensity: 'CHILLING', together: true }); assert.ifError(w.error);
+  assert.ok((await log(B, 20, { intensity: 'max' })).error);
+  assert.equal((await A.from('workouts').select().eq('workout_date', day(20)).eq('user_id', A.id)).data.length, 0, 'together never logs for the other person');
+  assert.ifError((await A.from('gyms').delete().eq('id', g.data.id)).error);
+  assert.equal((await B.from('workouts').select().eq('id', w.data.id).single()).data.gym_id, null);
+});
+test('a streak badge needs the other person', async () => {
+  const { p } = await upload(A);
+  assert.ok((await B.from('badges').insert({ image_path: p })).error, "someone else's file");
+  assert.ok((await A.from('badges').insert({ image_path: p, status: 'approved' })).error);
+  const b = (await A.from('badges').insert({ image_path: p }).select().single()).data;
+  assert.equal(b.status, 'pending');
+  assert.ok((await B.from('badges').insert({ image_path: (await upload(B)).p })).error, 'one at a time');
+  assert.ok((await A.rpc('review_badge', { target: b.id, approve: true })).error, 'own badge');
+  assert.ok((await C.rpc('review_badge', { target: b.id, approve: true })).error, 'not a member');
+  assert.ifError((await B.rpc('review_badge', { target: b.id, approve: true })).error);
+  assert.ok((await B.rpc('review_badge', { target: b.id, approve: false })).error, 'already decided');
+  assert.equal((await A.from('badges').delete().eq('id', b.id).select()).data.length, 0, 'approved ones stay');
+});
+test('you can change your own name and picture, and nothing else', async () => {
+  const { p } = await upload(B);
+  assert.ifError((await B.from('profiles').update({ display_name: 'Benny', avatar_path: p }).eq('id', B.id)).error);
+  assert.equal((await A.from('profiles').select().eq('id', B.id).single()).data.display_name, 'Benny');
+  assert.ok((await B.from('profiles').update({ display_name: '   ' }).eq('id', B.id)).error);
+  assert.ok((await A.from('profiles').update({ avatar_path: p }).eq('id', A.id)).error, "someone else's picture");
+  assert.ok((await B.from('profiles').update({ is_owner: true }).eq('id', B.id)).error);
+  assert.equal((await A.from('profiles').update({ display_name: 'x' }).eq('id', B.id).select()).data.length, 0);
+  assert.equal((await C.from('profiles').update({ display_name: 'x' }).eq('id', C.id).select()).data.length, 0, 'not approved');
+});
 test('removing someone cuts access straight away and frees the place', async () => {
   assert.ifError((await A.rpc('decide_account', { target: B.id, approve: false })).error);
   assert.equal((await B.from('workouts').select()).data.length, 0);

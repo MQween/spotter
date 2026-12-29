@@ -19,6 +19,8 @@ const COLOURS = {
   'Push': '#e5383b', 'Pull': '#3b82e0', 'Legs': '#f2c230', 'Upper Body': '#f07f3c',
   'Lower Body': '#46a758', 'Full Body': '#f3f1ec', 'Arms': '#c06be0', 'Other': '#8b9096'
 };
+const INTENSITY = ['CHILLING', 'maintenance', 'light weight baby'];
+const PEOPLE = ['#3987e5', '#d95926']; // chart colours for you and your buddy, checked for colour blindness
 const MAX_UPLOAD = 50 * 1024 * 1024;
 const PAGE = 20;
 
@@ -26,6 +28,7 @@ const cfg = window.SPOTTER || {};
 const db = cfg.url && cfg.key ? supabase.createClient(cfg.url, cfg.key) : null;
 let me = null, board = null, workouts = [], stickers = [], revivals = [], accounts = [], limit = PAGE, hasMore = false;
 let tab = 'workouts', month = '', picked = '', monthWorkouts = [], monthRevivals = [];
+let gyms = [], badges = [], faces = new Map(), history = [], section = 'reactions', period = 30;
 const urls = new Map(); // storage path -> { url, until }
 
 // ---------- Helpers ----------
@@ -203,21 +206,28 @@ async function load() {
   if (!profile) { await db.auth.signOut(); return; }
   me = { ...me, ...profile };
   if (me.status !== 'approved') return renderWaiting();
-  const [b, w, s, r, a] = await Promise.all([
+  const [b, w, s, r, a, g, bd, pr] = await Promise.all([
     db.rpc('get_board'),
     db.from('workouts').select(WORKOUT)
       .order('workout_date', { ascending: false }).order('created_at', { ascending: false }).limit(limit + 1),
     db.from('stickers').select().order('created_at'),
     db.from('revivals').select().eq('status', 'pending'),
-    me.is_owner ? db.rpc('list_accounts') : { data: [] }
+    me.is_owner ? db.rpc('list_accounts') : { data: [] },
+    db.from('gyms').select().order('name'),
+    db.from('badges').select().neq('status', 'rejected').order('created_at', { ascending: false }),
+    db.from('profiles').select('id, avatar_path').eq('status', 'approved')
   ]);
   board = must(b); workouts = must(w); stickers = must(s); revivals = must(r); accounts = must(a);
+  gyms = must(g); badges = must(bd);
+  faces = new Map(must(pr).map(x => [x.id, x.avatar_path]));
   hasMore = workouts.length > limit;
   workouts = workouts.slice(0, limit);
   month ||= board.today.slice(0, 7);
   picked ||= board.today;
   if (tab === 'calendar') await loadMonth();
-  await signUrls([...workouts.flatMap(x => x.photos), ...stickers.map(x => x.image_path), ...revivals.map(x => x.proof_path)]);
+  if (tab === 'analysis') await loadHistory();
+  await signUrls([...workouts.flatMap(x => x.photos), ...stickers.map(x => x.image_path), ...revivals.map(x => x.proof_path),
+    ...badges.map(x => x.image_path), ...[...faces.values()].filter(Boolean)]);
   renderMain();
 }
 async function loadMonth() {
@@ -228,6 +238,16 @@ async function loadMonth() {
   ]);
   monthWorkouts = must(w); monthRevivals = must(r);
   await signUrls(monthWorkouts.flatMap(x => x.photos.length ? [...x.photos, thumbOf(x.photos[0])] : []));
+}
+async function loadHistory() {
+  const rows = [], step = 1000; // the server sends at most 1000 rows at a time
+  for (;;) {
+    const part = must(await db.from('workouts').select('id, user_id, workout_date, category, intensity, together, gym_id')
+      .order('workout_date').order('id').range(rows.length, rows.length + step - 1));
+    rows.push(...part);
+    if (part.length < step) break;
+  }
+  history = rows;
 }
 let loading = null;
 function refresh() { return loading ||= load().finally(() => { loading = null; }); }
@@ -303,12 +323,37 @@ function streakText(m) {
   if (s.train_by === board.today) return you ? 'Train today or the streak dies.' : 'Has to train today or the streak dies.';
   return `${s.rest_used} of 2 rest days used. Next workout by ${short(s.train_by)}.`;
 }
+// Profile picture, or the first letter of the name.
+function face(id, name) {
+  const url = faces.get(id) && src(faces.get(id));
+  return url ? h('img', { className: 'face', src: url, alt: '' }) : h('span', { className: 'face', ariaHidden: 'true' }, (name || '?')[0]);
+}
+const FLAME = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#e5383b" d="M12.5 1.5c.8 4.200 6.5 6.800 6.5 13a7 7 0 0 1-14 0c0-3.200 1.600-5.200 3-6.800.2 1.900.9 2.900 1.900 3.400C9.5 7.5 10.300 4 12.5 1.5z"/><path fill="#ff8a7a" d="M12.300 12c.4 1.900 2.700 2.800 2.700 5.200a3 3 0 0 1-6 0c0-1.400.6-2.300 1.300-3 .2.7.5 1 .9 1.200-.1-1.300.3-2.5 1.100-3.400z"/></svg>';
+const liveBadge = () => badges.filter(b => b.status === 'approved').sort((a, b) => b.decided_at.localeCompare(a.decided_at))[0];
+const waitingBadge = () => badges.find(b => b.status === 'pending');
+function badge() {
+  const b = liveBadge();
+  return b ? h('img', { className: 'badge', src: src(b.image_path), alt: 'Streak badge' }) : h('span', { className: 'badge flame', innerHTML: FLAME });
+}
+function badgeNotice() {
+  const b = waitingBadge();
+  if (!b || b.created_by === me.id) return null;
+  const review = approve => async () => {
+    must(await db.rpc('review_badge', { target: b.id, approve }));
+    toast(approve ? 'New streak badge is on.' : 'Badge rejected.'); await reload();
+  };
+  return h('section', { className: 'notice' }, h('h2', null, `${nameOf(b.created_by)} suggested a streak badge`),
+    h('img', { className: 'sticker big', src: src(b.image_path), alt: 'Suggested badge' }),
+    h('p', null, 'It shows next to both of your streaks if you approve it.'),
+    h('div', { className: 'row' }, button('Approve', review(true), 'primary'), button('Reject', review(false))));
+}
 function streakPanel(m) {
   const s = m.streak;
   return h('section', { className: 'streak' },
     h('div', { className: 'top' },
-      h('div', null, h('h2', null, m.id === me.id ? `${m.name} (you)` : m.name), h('p', { className: 'dim' }, streakText(m))),
-      h('div', { className: 'count' }, String(s.current), h('small', null, `best ${s.best}`))),
+      face(m.id, m.name),
+      h('div', { className: 'who' }, h('h2', null, m.id === me.id ? `${m.name} (you)` : m.name), h('p', { className: 'dim' }, streakText(m))),
+      badge(), h('div', { className: 'count' }, String(s.current), h('small', null, `best ${s.best}`))),
     h('div', { className: 'bar', role: 'img', ariaLabel: `Last 14 days: ${m.days.filter(d => d.category).length} workout days` },
       m.days.map(d => h('div', {
         className: `plate ${d.category ? '' : d.revived ? 'revived' : 'rest'} ${d.date === board.today ? 'today' : ''}`,
@@ -372,15 +417,15 @@ async function decide(a, approve) {
 const ICONS = {
   workouts: '<path d="M2 12h20M6 6v12M9 4v16M15 4v16M18 6v12"/>',
   calendar: '<path d="M4 6h16v14H4zM4 10h16M8 3v5M16 3v5"/>',
-  reactions: '<path d="M4 4h16v10l-6 6H4zM14 20v-6h6M8 9h.01M14 9h.01M8 12.5q2.5 2 5 0"/>'
+  analysis: '<path d="M4 20h16M7 20v-7M12 20V5M17 20v-10"/>',
+  settings: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>'
 };
-const TABS = { workouts: ['Workouts', workoutsTab], calendar: ['Calendar', calendarTab], reactions: ['Reactions', reactionsTab] };
-const todo = () => accounts.some(a => a.status === 'pending') || revivals.some(r => r.user_id !== me.id);
+const TABS = { workouts: ['Workouts', workoutsTab], calendar: ['Calendar', calendarTab], analysis: ['Analysis', analysisTab], settings: ['Settings', settingsTab] };
+const todo = () => accounts.some(a => a.status === 'pending') || revivals.some(r => r.user_id !== me.id) || Boolean(badgeNotice());
 
 function renderMain() {
   app.replaceChildren(
-    h('header', null, h('h1', null, 'Spotter'), h('div', { className: 'row' },
-      me.is_owner && button('People', peopleBox, 'quiet'), button('Sign out', signOut, 'quiet'))),
+    h('header', null, h('h1', null, 'Spotter')),
     h('main', null, TABS[tab][1]()),
     h('nav', { ariaLabel: 'Sections' }, Object.entries(TABS).map(([k, [label]]) => {
       const b = h('button', { type: 'button', 'aria-current': k === tab ? 'page' : null, onclick: () => openTab(k) },
@@ -398,6 +443,7 @@ function workoutsTab() {
   return [
     ...accounts.filter(a => a.status === 'pending').map(requestNotice),
     h('div', { className: 'streaks' }, board.members.map(streakPanel)),
+    badgeNotice(),
     reviveNotice(),
     ...revivals.filter(r => r.user_id !== me.id).map(reviewNotice),
     ...[...groups].flatMap(([d, list]) => [h('h2', { className: 'day' }, dayName(d)), h('div', { className: 'feed' }, list.map(card))]),
@@ -479,6 +525,16 @@ function tray(id, chips) {
   return el;
 }
 
+function details(w) {
+  const other = board.members.find(m => m.id !== w.user_id);
+  const parts = [
+    w.intensity && `Intensity: ${w.intensity}`,
+    gyms.find(g => g.id === w.gym_id)?.name,
+    w.together && (other ? `Trained with ${other.id === me.id ? 'you' : other.name}` : 'Trained together')
+  ].filter(Boolean);
+  return parts.length > 0 && h('div', { className: 'facts' }, parts.map(x => h('span', null, x)));
+}
+
 function card(w) {
   const mine = w.user_id === me.id;
   const seen = new Map();
@@ -502,8 +558,8 @@ function card(w) {
       chips.length > 0 && tray(w.id, chips)),
     h('div', { className: 'body' },
       h('div', { className: 'row' }, h('span', { className: 'tag', css: COLOURS[w.category] }, w.category),
-        h('span', { className: 'dim' }, nameOf(w.user_id) + (w.photos.length > 1 ? `, ${w.photos.length} photos` : ''))),
-      h('h3', null, w.title), w.note && h('p', { className: 'note' }, w.note),
+        face(w.user_id, board.members.find(m => m.id === w.user_id)?.name), h('span', { className: 'dim' }, nameOf(w.user_id) + (w.photos.length > 1 ? `, ${w.photos.length} photos` : ''))),
+      h('h3', null, w.title), details(w), w.note && h('p', { className: 'note' }, w.note),
       h('div', { className: 'row' }, !onPhoto && chips, !mine && button('React', () => reactBox(w))),
       mine && h('div', { className: 'row' }, button('Edit', () => workoutForm(w), 'quiet'), button('Delete', () => confirmBox('Delete workout?',
         'It disappears for both of you, along with its photos and reactions. If it was your only workout that day, your streak may change.', 'Delete', async () => {
@@ -514,18 +570,47 @@ function card(w) {
 
 // ---------- Logging ----------
 
+async function addGym(name) {
+  name = name.trim();
+  if (!name) throw new Error('Enter the gym name.');
+  const same = gyms.find(g => g.name.trim().toLowerCase() === name.toLowerCase());
+  if (same) return same.id;
+  const { data, error } = await db.from('gyms').insert({ name }).select().single();
+  if (error) throw error.code === '23505' ? new Error('That gym is already on the list. Close this and open it again to pick it.') : error;
+  gyms.push(data); // so trying again after an error doesn't add it twice
+  return data.id;
+}
+
 function workoutForm(w) {
   const radio = (name, value, text, on, cls, css) => h('label', null,
     h('input', { type: 'radio', name, value, required: true, checked: on }), h('span', { className: cls || '', css }, text));
   const yesterday = shift(board.today, -1);
+  const other = board.members.find(m => m.id !== me.id);
+  // Starts on the gym you used last.
+  const gym = w ? w.gym_id : workouts.find(x => x.user_id === me.id)?.gym_id;
+  const newGym = h('input', { id: 'newgym', maxLength: 40, placeholder: 'Gym name', ariaLabel: 'New gym name', hidden: true });
+  const gymList = h('select', { id: 'gym', onchange: () => {
+    newGym.hidden = gymList.value !== 'new'; newGym.required = !newGym.hidden;
+    if (!newGym.hidden) newGym.focus();
+  } }, h('option', { value: '' }, 'Not set'), gyms.map(g => h('option', { value: g.id, selected: g.id === gym }, g.name)), h('option', { value: 'new' }, 'Add a new gym'));
+  // Intensity is optional, so tapping the chosen one clears it.
+  const effort = x => {
+    const input = h('input', { type: 'radio', name: 'intensity', value: x, checked: w?.intensity === x });
+    let on = input.checked;
+    input.onclick = () => { on = !on; input.checked = on; if (on) form.querySelectorAll('[name=intensity]').forEach(o => { if (o !== input) o.dispatchEvent(new Event('clear')); }); };
+    input.addEventListener('clear', () => { on = false; });
+    return h('label', null, input, h('span', null, x));
+  };
   const files = h('input', { id: 'photos', type: 'file', accept: 'image/*', multiple: true });
   const form = h('form', {
     onsubmit: e => {
       e.preventDefault();
       act(form.querySelector('.primary'), async () => {
         const f = new FormData(form);
-        const row = { title: f.get('title').trim(), category: f.get('category'), note: f.get('note').trim() || null };
+        const row = { title: f.get('title').trim(), category: f.get('category'), note: f.get('note').trim() || null,
+          intensity: f.get('intensity'), together: f.has('together') };
         if (!row.title) throw new Error('Give it a title.');
+        row.gym_id = gymList.value === 'new' ? await addGym(newGym.value) : gymList.value || null;
         if (w) must(await db.from('workouts').update(row).eq('id', w.id));
         else {
           if (files.files.length > 4) throw new Error('Up to 4 photos per workout.');
@@ -545,6 +630,10 @@ function workoutForm(w) {
     h('label', null, 'Title', h('input', { id: 'title', name: 'title', required: true, maxLength: 80, value: w?.title || '', placeholder: 'Heavy push day' })),
     h('fieldset', null, h('legend', null, 'Category'), h('div', { className: 'choices' },
       Object.entries(COLOURS).map(([c, css]) => radio('category', c, c, w?.category === c, 'cat', css)))),
+    h('fieldset', null, h('legend', null, 'Intensity (optional)'), h('div', { className: 'choices three' }, INTENSITY.map(effort))),
+    h('label', null, 'Where did you train?', gymList, newGym),
+    (other || w?.together) && h('label', { className: 'check' }, h('input', { id: 'together', name: 'together', type: 'checkbox', checked: w?.together }),
+      h('span', null, `Trained together${other ? ` with ${other.name}` : ''}`)),
     !w && h('label', null, 'Photos (up to 4)', files),
     h('label', null, 'Note (optional)', h('textarea', { id: 'note', name: 'note', maxLength: 500, value: w?.note || '' })),
     h('button', { className: 'primary' }, w ? 'Save changes' : 'Log workout'));
@@ -569,9 +658,9 @@ function reactBox(w) {
     })),
     button('Make a new reaction', () => { d.close(); stickerForm(w); })));
 }
-// Makes a reaction. With a workout, it is used on that workout straight away.
-function stickerForm(w) {
-  const name = h('input', { id: 'sname', required: true, maxLength: 24 });
+// Pick a picture, crop it to a circle, then save it.
+function pictureForm({ title, text, action, folder, named, save }) {
+  const name = named && h('input', { id: 'sname', required: true, maxLength: 24 });
   const file = h('input', { id: 'sfile', type: 'file', accept: 'image/*', required: true });
   const crop = cropper();
   file.onchange = () => crop.open(file.files[0]).catch(e => { file.value = ''; toast(e.message); });
@@ -579,20 +668,145 @@ function stickerForm(w) {
     onsubmit: e => {
       e.preventDefault();
       act(form.querySelector('.primary'), async () => {
-        if (!name.value.trim()) throw new Error('Name your reaction.');
+        if (name && !name.value.trim()) throw new Error('Give it a name.');
         const blob = await crop.result();
-        const s = await uploadThen([blob], 'stickers', async ([p]) =>
-          must(await db.from('stickers').insert({ name: name.value.trim(), image_path: p }).select().single()));
-        d.close();
-        if (w) await react(w, s.id); else await reload();
+        await uploadThen([blob], folder, ([path]) => save(path, name && name.value.trim()));
+        d.close(); await reload();
       });
     }
-  }, h('p', { className: 'dim' }, 'You can both use every reaction either of you makes.'),
-    h('label', null, 'Picture or GIF', file), crop.el, h('label', null, 'Name', name),
-    h('button', { className: 'primary' }, w ? 'Create and react' : 'Create reaction'));
-  const d = dialog('Make a reaction', form);
+  }, h('p', { className: 'dim' }, text), h('label', null, 'Picture or GIF', file), crop.el,
+    name && h('label', null, 'Name', name), h('button', { className: 'primary' }, action));
+  const d = dialog(title, form);
 }
-function reactionsTab() {
+// Makes a reaction. With a workout, it is used on that workout straight away.
+const stickerForm = w => pictureForm({
+  title: 'Make a reaction', text: 'You can both use every reaction either of you makes.', folder: 'stickers', named: true,
+  action: w ? 'Create and react' : 'Create reaction',
+  async save(image_path, name) {
+    const s = must(await db.from('stickers').insert({ name, image_path }).select().single());
+    if (w) must(await db.from('reactions').insert({ workout_id: w.id, sticker_id: s.id }));
+  }
+});
+
+// ---------- Settings ----------
+
+const SECTIONS = { reactions: ['Reactions', reactionsPart], badge: ['Badge', badgePart], gyms: ['Gyms', gymsPart], account: ['Account', accountPart] };
+function settingsTab() {
+  return [pills(Object.entries(SECTIONS).map(([k, [label]]) => [k, label]), section, k => { section = k; }), ...SECTIONS[section][1]()].filter(Boolean);
+}
+const pills = (list, on, pick) => h('div', { className: 'pills' }, list.map(([k, label]) =>
+  h('button', { type: 'button', 'aria-pressed': String(k === on), onclick: () => { pick(k); renderMain(); } }, label)));
+
+function badgePart() {
+  const live = liveBadge(), wait = waitingBadge();
+  return [
+    h('div', { className: 'month' }, h('h2', null, 'Streak badge'), !wait && button(live ? 'Suggest a new one' : 'Suggest a badge', () => pictureForm({
+      title: 'Suggest a badge', text: 'It goes next to both of your streaks once your buddy approves it.', action: 'Send for approval', folder: 'badges',
+      save: async image_path => { must(await db.from('badges').insert({ image_path })); toast('Sent to your buddy.'); }
+    }), 'primary')),
+    badgeNotice(),
+    h('div', { className: 'showcase' }, live ? h('img', { className: 'sticker big', src: src(live.image_path), alt: 'Current badge' }) : h('span', { className: 'big flame', innerHTML: FLAME }),
+      h('p', null, live ? 'This is your badge now.' : 'No badge yet, so your streaks show the flame.')),
+    wait?.created_by === me.id && h('div', { className: 'showcase' }, h('img', { className: 'sticker big', src: src(wait.image_path), alt: 'Your suggestion' }),
+      h('div', null, h('p', null, 'Your suggestion is waiting for approval.'), button('Withdraw', async () => {
+        must(await db.from('badges').delete().eq('id', wait.id)); await removeFiles([wait.image_path]); await reload();
+      }, 'quiet')))
+  ];
+}
+function textForm(title, label, value, max, action, save) {
+  const input = h('input', { id: 'text', required: true, maxLength: max, value });
+  const form = h('form', { onsubmit: e => {
+    e.preventDefault();
+    act(form.querySelector('.primary'), async () => {
+      if (!input.value.trim()) throw new Error(`${label} can't be empty.`);
+      await save(input.value.trim()); d.close(); await reload();
+    });
+  } }, h('label', null, label, input), h('button', { className: 'primary' }, action));
+  const d = dialog(title, form);
+}
+function gymsPart() {
+  return [
+    h('div', { className: 'month' }, h('h2', null, 'Gyms'), button('Add a gym', () => textForm('Add a gym', 'Gym name', '', 40, 'Add gym', addGym), 'primary')),
+    gyms.length ? h('div', { className: 'list' }, gyms.map(g => h('div', { className: 'person' }, h('strong', null, g.name),
+      g.created_by === me.id ? button('Delete', () => confirmBox(`Delete ${g.name}?`, 'Workouts logged there stay, but no longer show a gym.', 'Delete', async () => {
+        must(await db.from('gyms').delete().eq('id', g.id)); await reload();
+      }), 'quiet') : h('span', { className: 'dim' }, `Added by ${nameOf(g.created_by)}`))))
+      : h('p', { className: 'empty' }, 'No gyms yet. Add the ones you use and pick them when you log.')
+  ];
+}
+function accountPart() {
+  const picture = async avatar_path => {
+    const old = me.avatar_path;
+    must(await db.from('profiles').update({ avatar_path }).eq('id', me.id));
+    if (old) await removeFiles([old]);
+  };
+  return [
+    h('div', { className: 'showcase' }, face(me.id, me.display_name), h('div', null, h('h2', null, me.display_name), h('p', { className: 'dim' }, me.email))),
+    h('div', { className: 'row' },
+      button('Change picture', () => pictureForm({ title: 'Profile picture', text: 'Your buddy sees this next to your streak and workouts.', action: 'Save picture', folder: 'profile', save: picture })),
+      me.avatar_path && button('Remove picture', async () => { await picture(null); await reload(); }),
+      button('Change name', () => textForm('Change name', 'Your name', me.display_name, 30, 'Save name', async display_name =>
+        must(await db.from('profiles').update({ display_name }).eq('id', me.id)))),
+      me.is_owner && button('People', peopleBox), button('Sign out', signOut))
+  ];
+}
+
+// ---------- Analysis ----------
+
+function analysisTab() {
+  const people = board.members.slice(0, 2), today = board.today;
+  const from = period ? shift(today, 1 - period) : '';
+  const rows = history.filter(w => w.workout_date >= from);
+  const of = (m, test) => rows.filter(w => w.user_id === m.id && test(w)).length;
+  const gap = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5) + 1;
+  const perWeek = m => { // counted from the first ever workout, so new starters aren't marked down
+    const first = history.find(w => w.user_id === m.id)?.workout_date;
+    if (!first) return '0';
+    const span = Math.max(7, period ? Math.min(period, gap(first, today)) : gap(first, today));
+    return (of(m, () => true) / span * 7).toFixed(1).replace('.0', '');
+  };
+  const together = new Set(rows.filter(w => w.together).map(w => w.workout_date)).size;
+  const legend = () => h('div', { className: 'legend' }, people.map((m, i) => h('span', { css: PEOPLE[i] }, nameOf(m.id))));
+  const bars = (title, options) => {
+    const list = options.map(([label, test]) => [label, people.map(m => of(m, test))]).filter(([, v]) => v.some(Boolean));
+    const max = Math.max(1, ...list.flatMap(([, v]) => v));
+    return h('section', { className: 'panel' }, h('h2', null, title), list.length > 0 && legend(),
+      list.length ? h('div', { className: 'bars' }, list.map(([label, v]) => h('div', { className: 'set' }, h('span', null, label),
+        h('div', null, v.map((n, i) => h('div', { className: 'line', title: `${nameOf(people[i].id)}, ${label}: ${n}` },
+          h('i', { style: `--c:${PEOPLE[i]};width:calc((100% - 34px) * ${n / max})` }), h('b', null, String(n))))))))
+        : h('p', { className: 'dim' }, 'Nothing logged for this yet.'));
+  };
+  // Weeks start on Monday.
+  const monday = shift(today, -((new Date(today + 'T00:00Z').getUTCDay() + 6) % 7));
+  const weeks = Array.from({ length: 8 }, (_, i) => {
+    const start = shift(monday, (i - 7) * 7), end = shift(start, 6);
+    return { start, n: people.map(m => history.filter(w => w.user_id === m.id && w.workout_date >= start && w.workout_date <= end).length) };
+  });
+  const top = Math.max(1, ...weeks.flatMap(w => w.n));
+  const row = (label, f) => h('tr', null, h('th', { scope: 'row' }, label), people.map(m => h('td', null, String(f(m)))));
+  const span = period ? `last ${period} days` : 'all time';
+  return [
+    h('section', { className: 'panel' }, h('h2', null, 'Workouts per week'), legend(),
+      h('div', { className: 'weeks' }, weeks.map(w => h('div', { className: 'week' },
+        h('div', { className: 'cols' }, w.n.map((n, i) => h('div', { title: `${nameOf(people[i].id)}, week of ${short(w.start)}: ${n}` },
+          n > 0 && h('b', null, String(n)), h('i', { style: `--c:${PEOPLE[i]};height:${n / top * 110}px` })))),
+        h('small', null, short(w.start)))))),
+    pills([[30, 'Last 30 days'], [90, 'Last 90 days'], [0, 'All time']], period, k => { period = k; }),
+    h('div', { className: 'panels' },
+      h('section', { className: 'panel' }, h('h2', null, `Totals, ${span}`),
+        h('table', null, h('thead', null, h('tr', null, h('td'), people.map(m => h('th', { scope: 'col' }, nameOf(m.id))))), h('tbody', null,
+          row('Workouts', m => of(m, () => true)),
+          row('Days trained', m => new Set(rows.filter(w => w.user_id === m.id).map(w => w.workout_date)).size),
+          row('Workouts per week', perWeek),
+          row('Best streak ever', m => m.streak.best))),
+        people.length > 1 && h('p', { className: 'dim' }, `You trained together on ${days(together)}.`)),
+      bars('Workout types', Object.keys(COLOURS).map(c => [c, w => w.category === c])),
+      bars('Intensity', INTENSITY.map(x => [x, w => w.intensity === x])),
+      bars('Gyms', gyms.map(g => [g.name, w => w.gym_id === g.id])))
+  ];
+}
+
+function reactionsPart() {
   return [
     h('div', { className: 'month' }, h('h2', null, 'Your reactions'), button('Make a reaction', () => stickerForm(), 'primary')),
     stickers.length
@@ -630,11 +844,11 @@ if (!db) {
   db.auth.onAuthStateChange((event, session) => setTimeout(() => {
     if (!session) {
       if (me || event === 'INITIAL_SESSION') {
-        me = null; urls.clear(); limit = PAGE; tab = 'workouts'; month = picked = '';
+        me = null; urls.clear(); limit = PAGE; tab = 'workouts'; section = 'reactions'; month = picked = '';
         document.querySelectorAll('dialog').forEach(d => d.close());
         renderGate();
       }
-    } else if (me?.id !== session.user.id) { me = { id: session.user.id }; reload().catch(failed); }
+    } else if (me?.id !== session.user.id) { me = { id: session.user.id, email: session.user.email }; reload().catch(failed); }
   }));
   document.addEventListener('visibilitychange', quietRefresh);
   setInterval(quietRefresh, 60000);

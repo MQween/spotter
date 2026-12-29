@@ -37,10 +37,11 @@ button.quiet:hover { color: var(--ink); }
 form { display: grid; gap: 16px; }
 label, legend { font-weight: 600; }
 label input, label textarea { display: block; width: 100%; margin-top: 6px; font-weight: 400; }
-input:not([type=radio], [type=file]), textarea {
+input:not([type=radio], [type=file], [type=checkbox]), textarea {
   background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; min-height: 46px;
 }
 .gate input:not([type=radio]) { background: var(--panel); }
+select { width: 100%; min-height: 46px; margin-top: 6px; padding: 8px 12px; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
 textarea { min-height: 80px; resize: vertical; }
 input[type=file] { color: var(--dim); }
 input::file-selector-button {
@@ -55,7 +56,8 @@ header h1 { font-size: 32px; }
 /* Streaks: each fortnight is a loaded barbell */
 .streaks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 12px; }
 .streak { background: var(--panel); border-radius: 12px; padding: 16px; display: grid; gap: 12px; align-content: start; }
-.streak .top { display: flex; justify-content: space-between; gap: 12px; }
+.streak .top { display: flex; gap: 12px; }
+.who { flex: 1; }
 .streak h2 { font-size: 24px; overflow-wrap: anywhere; }
 .count { font: 700 60px/.85 var(--head); text-align: right; flex: none; }
 .count small { display: block; font: 500 14px/1.6 Barlow, sans-serif; color: var(--dim); }
@@ -138,7 +140,7 @@ nav {
   padding-bottom: env(safe-area-inset-bottom); background: var(--panel); border-top: 1px solid var(--line);
 }
 nav button {
-  position: relative; flex: 1; max-width: 180px; min-height: 64px; padding: 8px 4px; border-radius: 0; background: none;
+  position: relative; flex: 1; max-width: 160px; min-height: 64px; padding: 8px 4px; border-radius: 0; background: none;
   color: var(--dim); font-size: 14px; display: grid; justify-items: center; align-content: center; gap: 2px;
 }
 nav button:hover { background: none; color: var(--ink); }
@@ -211,3 +213,64 @@ label input[type=range] { padding: 0; border: 0; min-height: 44px; accent-color:
 .pull:hover { background: none; }
 .pull span { width: 22px; height: 26px; border-radius: 6px; background: #161719d9; font: 700 16px/25px var(--head); text-align: center; }
 @media (prefers-reduced-motion: reduce) { .stuck { transition: none; } }
+
+/* Faces, badge */
+.face {
+  flex: none; width: 48px; height: 48px; border-radius: 50%; object-fit: cover; display: grid; place-items: center;
+  background: var(--line); font: 700 22px/1 var(--head); text-transform: uppercase;
+}
+.body .face { width: 28px; height: 28px; font-size: 15px; }
+.badge { flex: none; width: 48px; height: 48px; border-radius: 50%; }
+img.badge { border: 1px solid #fff; object-fit: cover; }
+.flame { display: grid; }
+.flame svg { width: 100%; height: 100%; }
+.big { width: 120px; height: 120px; flex: none; }
+.notice img.big { width: 120px; height: 120px; border-radius: 50%; }
+.showcase { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin: 8px 0 20px; }
+.showcase h2 { font-size: 28px; overflow-wrap: anywhere; }
+.showcase .face { width: 88px; height: 88px; font-size: 42px; }
+.showcase p { overflow-wrap: anywhere; }
+.facts { display: flex; flex-wrap: wrap; gap: 6px; }
+.facts span { padding: 2px 10px; border-radius: 6px; background: var(--raised); font-size: 14px; overflow-wrap: anywhere; }
+
+/* Form additions */
+.choices.three { grid-template-columns: repeat(3, 1fr); }
+.three span { justify-content: center; text-align: center; line-height: 1.2; height: 100%; }
+.check { display: flex; align-items: center; gap: 12px; min-height: 44px; cursor: pointer; }
+label.check input { width: 24px; height: 24px; margin: 0; flex: none; accent-color: var(--red); }
+
+/* Settings and analysis */
+.pills { display: flex; gap: 8px; overflow-x: auto; margin: 0 -16px 18px; padding: 3px 16px; scrollbar-width: none; }
+.pills button { flex: none; border: 2px solid transparent; }
+.pills [aria-pressed=true] { border-color: var(--ink); }
+.panel { background: var(--panel); border-radius: 12px; padding: 16px; display: grid; gap: 14px; align-content: start; }
+.panel h2 { font-size: 24px; }
+.panel + .pills { margin-top: 18px; }
+.panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 12px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 14px; }
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend span::before { content: ''; width: 12px; height: 12px; border-radius: 3px; background: var(--c); }
+.weeks { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; }
+.week { display: grid; gap: 6px; text-align: center; }
+.cols { display: flex; justify-content: center; align-items: flex-end; gap: 2px; height: 134px; border-bottom: 1px solid var(--line); }
+.cols div { flex: 0 1 22px; display: grid; justify-items: stretch; }
+.cols b { font-size: 13px; font-weight: 500; }
+.cols i { display: block; border-radius: 4px 4px 0 0; background: var(--c); }
+.week small { font-size: 13px; line-height: 1.2; color: var(--dim); }
+.bars { display: grid; gap: 12px; }
+.set { display: grid; grid-template-columns: 110px 1fr; gap: 10px; align-items: center; }
+.set > span { font-size: 15px; line-height: 1.2; overflow-wrap: anywhere; }
+.set > div { display: grid; gap: 2px; border-left: 1px solid var(--line); }
+.line { display: flex; align-items: center; gap: 8px; height: 18px; }
+.line i { height: 14px; border-radius: 0 4px 4px 0; background: var(--c); }
+.line b { font-size: 14px; font-weight: 500; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: 9px 0 9px 10px; text-align: right; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+thead th, thead td { border: 0; padding-top: 0; }
+tbody th { text-align: left; padding-left: 0; font-weight: 400; }
+td { font-weight: 600; font-variant-numeric: tabular-nums; }
+@media (max-width: 700px) {
+  .pills { gap: 6px; }
+  .pills button { padding-inline: 13px; }
+  .week small { word-spacing: 100vw; } /* day above month, on every column */
+}
