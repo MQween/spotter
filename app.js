@@ -162,6 +162,21 @@ const quietRefresh = () => {
     refresh().catch(() => {});
 };
 
+// An app left open on a phone keeps running old code, so look for a newer release.
+// cache: 'reload' also replaces the browser's saved copy of the page.
+const VERSION = document.querySelector('meta[name=version]').content;
+async function checkVersion() {
+  if (document.visibilityState !== 'visible') return;
+  try {
+    const page = await (await fetch(location.pathname, { cache: 'reload' })).text();
+    const latest = new DOMParser().parseFromString(page, 'text/html').querySelector('meta[name=version]')?.content;
+    // Never interrupt someone filling in a form, and try each release only once.
+    if (!latest || latest === VERSION || document.querySelector('dialog[open], .gate form') || sessionStorage.updated === latest) return;
+    sessionStorage.updated = latest;
+    location.reload();
+  } catch { /* offline: try again next time */ }
+}
+
 // ---------- Sign in, sign up, waiting ----------
 
 function renderGate(signup = false) {
@@ -516,4 +531,7 @@ if (!db) {
   }));
   document.addEventListener('visibilitychange', quietRefresh);
   setInterval(quietRefresh, 60000);
+  document.addEventListener('visibilitychange', checkVersion);
+  setInterval(checkVersion, 5 * 60000);
+  checkVersion();
 }

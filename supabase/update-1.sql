@@ -1,9 +1,7 @@
 -- For a database made with the first version of setup.sql. New projects don't need it.
--- Reactions are now pictures only, and the owner can see whether an email is verified.
+-- The owner can see whether an email is verified. The old emoji column stays, with
+-- any reactions saved in it, but the app no longer shows or adds emoji.
 begin;
-
-alter table public.reactions drop column emoji;
-alter table public.reactions alter column sticker_id set not null;
 
 drop function public.list_accounts();
 create function public.list_accounts()
