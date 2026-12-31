@@ -35,7 +35,7 @@ const db = cfg.url && cfg.key ? supabase.createClient(cfg.url, cfg.key) : null;
 let me = null, board = null, workouts = [], stickers = [], revivals = [], accounts = [], limit = PAGE, hasMore = false;
 let tab = 'workouts', month = '', picked = '', monthWorkouts = [], monthRevivals = [];
 let titles = [], worn = new Map(), hidden = new Set(), owner = null; // worn: who has which title, hidden: people hidden in the calendar
-let gymTypes = [], gyms = [], badges = [], faces = new Map(), history = [], section = 'reactions', period = 30;
+let feedback = [], health = null, recent = [], gymTypes = [], gyms = [], badges = [], faces = new Map(), history = [], section = 'reactions', period = 30;
 const urls = new Map(); // storage path -> { url, until }
 
 // ---------- Helpers ----------
@@ -213,7 +213,7 @@ async function load() {
   if (!profile) { await db.auth.signOut(); return; }
   me = { ...me, ...profile };
   if (me.status !== 'approved') return renderWaiting();
-  const [b, w, s, r, a, g, bd, pr, tt, gt] = await Promise.all([
+  const [b, w, s, r, a, g, bd, pr, tt, gt, fb, used, hp] = await Promise.all([
     db.rpc('get_board'),
     db.from('workouts').select(WORKOUT)
       .order('workout_date', { ascending: false }).order('created_at', { ascending: false }).limit(limit + 1),
@@ -224,10 +224,14 @@ async function load() {
     db.from('badges').select().neq('status', 'rejected').order('created_at', { ascending: false }),
     db.from('profiles').select('id, avatar_path, title_id, is_owner').eq('status', 'approved'),
     db.from('titles').select().order('min_days').order('name'),
-    db.from('gym_types').select()
+    db.from('gym_types').select(),
+    db.from('feedback').select().order('done').order('created_at', { ascending: false }),
+    db.from('reactions').select('sticker_id').eq('user_id', me.id).order('created_at', { ascending: false }).limit(200),
+    me.is_owner && tab === 'settings' ? db.rpc('app_health') : { data: health }
   ]);
   board = must(b); closesAt = board.closes_in == null ? 0 : Date.now() + board.closes_in * 1000; workouts = must(w); stickers = must(s); revivals = must(r); accounts = must(a);
-  gyms = must(g).sort((a, b) => !!a.builtin - !!b.builtin); gymTypes = must(gt); badges = must(bd);
+  gyms = must(g).sort((a, b) => !!a.builtin - !!b.builtin); gymTypes = must(gt); feedback = must(fb); health = must(hp);
+  recent = [...new Set(must(used).map(r => r.sticker_id))]; badges = must(bd);
   faces = new Map(must(pr).map(x => [x.id, x.avatar_path]));
   titles = must(tt); worn = new Map(pr.data.map(x => [x.id, x.title_id])); owner = pr.data.find(x => x.is_owner)?.id;
   hasMore = workouts.length > limit;
@@ -728,7 +732,7 @@ function card(w) {
       h('div', { className: 'row' }, h('span', { className: 'tag', css: COLOURS[w.category] }, w.category),
         face(w.user_id, board.members.find(m => m.id === w.user_id)?.name), h('span', { className: 'dim' }, nameOf(w.user_id) + (w.photos.length > 1 ? `, ${w.photos.length} photos` : ''))),
       h('h3', null, w.title), details(w), song(w), w.note && h('p', { className: 'note' }, w.note),
-      h('div', { className: 'row' }, !onPhoto && chips, !mine && button('React', () => reactBox(w))),
+      h('div', { className: 'row' }, !onPhoto && chips, !mine && h('button', { type: 'button', onclick: e => reactBox(w, e.currentTarget) }, 'React')),
       mine && h('div', { className: 'row' }, button('Edit', () => workoutForm(w), 'quiet'), button('Delete', () => confirmBox('Delete workout?',
         'It disappears for both of you, along with its photos and reactions. If it was your only workout that day, your streak may change.', 'Delete', async () => {
           must(await db.from('workouts').delete().eq('id', w.id));
@@ -873,15 +877,28 @@ async function react(w, sticker_id) {
     : await db.from('reactions').insert({ workout_id: w.id, sticker_id }));
   await reload();
 }
-function reactBox(w) {
+// A strip of reactions by the button that opened it, last used first. Pressing anything else closes it.
+function reactBox(w, by) {
   if (!stickers.length) return stickerForm(w);
-  const d = dialog('React', h('div', { className: 'stack' },
-    h('div', { className: 'grid' }, stickers.map(s => {
-      const b = button('', async () => { await react(w, s.id); d.close(); }, w.reactions.some(r => r.user_id === me.id && r.sticker_id === s.id) ? 'mine' : '');
-      b.append(h('img', { className: 'sticker', src: src(s.image_path), alt: '' }), h('small', null, s.name));
+  const rank = s => { const i = recent.indexOf(s.id); return i < 0 ? recent.length : i; };
+  const d = h('dialog', { className: 'reactbar', ariaLabel: 'React', onclick: e => { if (!e.target.closest('button')) d.close(); } },
+    h('div', { className: 'strip' }, [...stickers].sort((a, b) => rank(a) - rank(b)).map(s => {
+      const own = w.reactions.some(r => r.user_id === me.id && r.sticker_id === s.id);
+      const b = button('', async () => { await react(w, s.id); d.close(); }, own ? 'mine' : '');
+      b.append(h('img', { className: 'sticker', src: src(s.image_path), alt: '' }));
+      b.title = b.ariaLabel = own ? `Remove ${s.name}` : s.name;
       return b;
-    })),
-    button('Make a new reaction', () => { d.close(); stickerForm(w); })));
+    }),
+    h('button', { type: 'button', className: 'plus', ariaLabel: 'Make a new reaction', title: 'Make a new reaction', onclick: () => { d.close(); stickerForm(w); } },
+      h('span', { innerHTML: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>' }))));
+  const from = scrollY, moved = () => { if (Math.abs(scrollY - from) > 24) d.close(); }; // it would drift away from its button
+  d.addEventListener('close', () => { removeEventListener('scroll', moved); document.body.append(toastBox); d.remove(); });
+  document.body.append(d);
+  d.showModal();
+  const at = by.getBoundingClientRect(), box = d.getBoundingClientRect();
+  d.style.left = `${Math.max(12, Math.min(at.left, document.documentElement.clientWidth - box.width - 12))}px`;
+  d.style.top = `${at.top - box.height - 8 > 8 ? at.top - box.height - 8 : at.bottom + 8}px`;
+  addEventListener('scroll', moved, { passive: true });
 }
 // Pick a picture, crop it to a circle, then save it.
 function pictureForm({ title, text, action, folder, named, save }) {
@@ -915,9 +932,60 @@ const stickerForm = w => pictureForm({
 
 // ---------- Settings ----------
 
-const SECTIONS = { reactions: ['Reactions', reactionsPart], badge: ['Badge', badgePart], titles: ['Titles', titlesPart], gyms: ['Gyms', gymsPart], account: ['Account', accountPart] };
+const SECTIONS = { reactions: ['Reactions', reactionsPart], badge: ['Badge', badgePart], titles: ['Titles', titlesPart], gyms: ['Gyms', gymsPart], feedback: ['Feedback', feedbackPart], health: ['App health', healthPart], account: ['Account', accountPart] };
+const openFeedback = () => feedback.filter(f => !f.done).length;
+function feedbackForm() {
+  const pick = (kind, on) => h('label', null, h('input', { type: 'radio', name: 'kind', value: kind, checked: on }), h('span', null, kind));
+  const text = h('textarea', { id: 'fbody', required: true, maxLength: 1000, rows: 5 });
+  const form = h('form', { onsubmit: e => {
+    e.preventDefault();
+    act(form.querySelector('.primary'), async () => {
+      if (!text.value.trim()) throw new Error('Write something first.');
+      must(await db.from('feedback').insert({ kind: new FormData(form).get('kind'), body: text.value.trim() }));
+      d.close(); toast('Sent.'); await reload();
+    });
+  } }, h('fieldset', null, h('legend', null, 'What is it?'), h('div', { className: 'choices' }, pick('Bug', true), pick('Idea', false))),
+    h('label', null, 'Tell us more', text), h('button', { className: 'primary' }, 'Send'));
+  const d = dialog('Send feedback', form);
+}
+function feedbackPart() {
+  const sent = f => new Date(f.created_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  return [
+    h('div', { className: 'month' }, h('h2', null, 'Feedback'), button('Send feedback', feedbackForm, 'primary')),
+    feedback.length ? h('div', { className: 'list' }, feedback.map(f => h('div', { className: `person feedback ${f.done ? 'done' : ''}` },
+      h('div', null, h('strong', null, f.kind), h('span', { className: 'dim' }, `  ${me.is_owner ? nameOf(f.user_id) + ', ' : ''}${sent(f)}${f.done ? ', done' : ''}`), h('p', null, f.body)),
+      h('div', { className: 'row' },
+        me.is_owner && button(f.done ? 'Reopen' : 'Done', async () => { must(await db.from('feedback').update({ done: !f.done }).eq('id', f.id)); await reload(); }, f.done ? 'quiet' : ''),
+        button('Delete', () => confirmBox('Delete this feedback?', f.body, 'Delete', async () => { must(await db.from('feedback').delete().eq('id', f.id)); await reload(); }), 'quiet')))))
+      : h('p', { className: 'empty' }, me.is_owner ? 'Nothing yet. Bugs and ideas you both send show up here.' : 'Found a bug or have an idea? Send it and the owner gets it.')
+  ];
+}
+function healthPart() {
+  if (!health) return [h('h2', null, 'App health'), h('p', { className: 'dim' }, 'Loading...')];
+  const MB = 1048576, size = b => b >= 1024 * MB ? `${(b / 1024 / MB).toFixed(2)} GB` : `${(b / MB).toFixed(1)} MB`;
+  // What Supabase's free plan allows.
+  const meter = (title, used, max, maxText, ...more) => {
+    const share = used / max * 100;
+    return h('section', { className: 'panel' }, h('h2', null, title),
+      h('div', { className: 'meter', role: 'img', ariaLabel: `${share.toFixed(1)}% used` }, h('i', { className: share >= 80 ? 'high' : '', style: `width:${Math.min(100, Math.max(1, share))}%` })),
+      h('p', null, `${size(used)} of ${maxText} used (${share < 10 ? share.toFixed(1) : Math.round(share)}%)`),
+      share >= 80 && h('p', null, 'Getting full. Delete old photos or move to a paid plan before it runs out.'), ...more);
+  };
+  const each = health.photo_workouts > 0 && health.file_bytes / health.photo_workouts;
+  const room = each && Math.floor(Math.max(0, 1024 * MB - health.file_bytes) / each);
+  return [
+    h('div', { className: 'month' }, h('h2', null, 'App health')),
+    h('div', { className: 'panels' },
+      meter('Photos and pictures', health.file_bytes, 1024 * MB, '1 GB',
+        h('p', { className: 'dim' }, `${health.files} files. ${health.people.map(p => `${p.id === me.id ? 'You' : p.name}: ${size(p.bytes)}`).join(', ')}.`),
+        each > 0 && h('p', { className: 'dim' }, `Room for roughly ${(room > 100 ? Math.floor(room / 50) * 50 : room).toLocaleString('en-GB')} more workouts with photos.`)),
+      meter('Database', health.db_bytes, 500 * MB, '500 MB', h('p', { className: 'dim' }, 'Workouts, streaks, reactions and accounts. Part of this is Supabase itself.'))),
+    h('p', { className: 'dim' }, "Limits are for Supabase's free plan.")
+  ];
+}
 function settingsTab() {
-  return [pills(Object.entries(SECTIONS).map(([k, [label]]) => [k, label]), section, k => { section = k; }), ...SECTIONS[section][1]()].filter(Boolean);
+  return [pills(Object.entries(SECTIONS).filter(([k]) => k !== 'health' || me.is_owner)
+    .map(([k, [label]]) => [k, k === 'feedback' && me.is_owner && openFeedback() ? `${label} (${openFeedback()})` : label]), section, k => { section = k; }), ...SECTIONS[section][1]()].filter(Boolean);
 }
 const pills = (list, on, pick) => h('div', { className: 'pills' }, list.map(([k, label]) =>
   h('button', { type: 'button', 'aria-pressed': String(k === on), onclick: () => { pick(k); renderMain(); } }, label)));
@@ -1117,7 +1185,7 @@ if (!db) {
   db.auth.onAuthStateChange((event, session) => setTimeout(() => {
     if (!session) {
       if (me || event === 'INITIAL_SESSION') {
-        me = null; urls.clear(); limit = PAGE; tab = 'workouts'; section = 'reactions'; month = picked = ''; hidden.clear();
+        me = null; urls.clear(); limit = PAGE; tab = 'workouts'; section = 'reactions'; health = null; month = picked = ''; hidden.clear();
         document.querySelectorAll('dialog').forEach(d => d.close());
         resetting = false;
         renderGate();

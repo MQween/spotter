@@ -158,6 +158,24 @@ test('gyms are shared, unique, and only their maker can delete them', async () =
   assert.ifError((await A.from('gyms').delete().eq('id', g.data.id)).error);
   assert.equal((await B.from('workouts').select().eq('id', w.data.id).single()).data.gym_id, null);
 });
+test('feedback: you see your own, the owner sees all and ticks them off', async () => {
+  const f = (await B.from('feedback').insert({ kind: 'Bug', body: 'It broke' }).select().single()).data;
+  await A.from('feedback').insert({ kind: 'Idea', body: 'From the owner' });
+  assert.equal((await A.from('feedback').select()).data.length, 2); assert.equal((await B.from('feedback').select()).data.length, 1);
+  assert.ok((await C.from('feedback').insert({ kind: 'Bug', body: 'x' })).error); assert.equal((await C.from('feedback').select()).data.length, 0);
+  assert.equal((await B.from('feedback').update({ done: true }).eq('id', f.id).select()).data.length, 0);
+  assert.equal((await A.from('feedback').update({ done: true }).eq('id', f.id).select()).data[0].done, true);
+  assert.ok((await A.from('feedback').update({ body: 'changed' }).eq('id', f.id)).error); assert.ok((await B.from('feedback').insert({ kind: 'Bug', body: ' ' })).error);
+  assert.ok((await B.from('feedback').insert({ kind: 'Bug', body: 'x', user_id: A.id })).error);
+  await B.from('feedback').delete().neq('kind', ''); assert.equal((await A.from('feedback').select()).data.length, 1);
+  await A.from('feedback').delete().neq('kind', '');
+});
+test('app health is for the owner only and counts the files', async () => {
+  assert.match((await B.rpc('app_health')).error.message, /owner/); assert.ok((await C.rpc('app_health')).error); assert.ok((await client().rpc('app_health')).error);
+  const before = (await A.rpc('app_health')).data; assert.ifError((await upload(A)).error);
+  const after = (await A.rpc('app_health')).data; assert.equal(after.files, before.files + 1); assert.equal(after.file_bytes, before.file_bytes + png.length);
+  assert.ok(after.db_bytes > 1e6); assert.equal(after.people.length, 2);
+});
 test('at home and park are always there, and nobody can change them', async () => {
   const all = (await B.from('gyms').select().not('builtin', 'is', null).order('name')).data; assert.deepEqual(all.map(g => g.name), ['At home', 'Park']);
   for (const who of [A, B]) {

@@ -119,10 +119,15 @@ fieldset { border: 0; padding: 0; margin: 0; }
 .choices .cat::before { content: ''; width: 7px; height: 22px; border-radius: 2px; background: var(--c); }
 .choices input:checked + span { border-color: var(--ink); }
 .choices input:focus-visible + span { outline: 2px solid var(--ink); outline-offset: 2px; }
-.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; }
-.grid button { padding: 8px; font-size: 28px; display: grid; justify-items: center; gap: 4px; border: 2px solid transparent; }
-.grid button.mine { border-color: var(--ink); }
-.grid img { width: 60px; height: 60px; }
+.reactbar { inset: auto; margin: 0; padding: 0; width: auto; max-width: calc(100vw - 24px); overflow: hidden; background: rgb(32 34 37 / .7); }
+.reactbar::backdrop { background: none; }
+.strip { display: flex; gap: 8px; padding: 8px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+.strip button { flex: none; min-height: 0; padding: 0; border-radius: 50%; background: none; }
+.strip img { display: block; width: 54px; height: 54px; }
+.strip .mine img { box-shadow: 0 0 0 3px var(--red); border-color: transparent; }
+.strip button:focus-visible { outline-offset: -3px; }
+.strip .plus { position: sticky; right: 0; width: 54px; height: 54px; display: grid; place-items: center; background: rgb(43 46 50 / .8); }
+.plus svg { display: block; width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 2.500; stroke-linecap: round; }
 .grid small { font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
 .stack { display: grid; gap: 18px; }
 .person { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 0; border-top: 1px solid var(--line); }
@@ -324,3 +329,12 @@ td { font-weight: 600; font-variant-numeric: tabular-nums; }
 .filters button { min-height: 34px; padding: 4px 26px; font-size: 14px; }
 .filters .off { color: var(--dim); background: none; box-shadow: inset 0 0 0 1px var(--line); }
 @media (max-width: 700px) { .pills { flex-wrap: wrap; overflow: visible; } }
+
+/* Feedback and app health */
+.feedback > div:first-child { flex: 1 1 220px; }
+.feedback p { margin: 4px 0 0; white-space: pre-wrap; }
+.feedback .dim { margin-left: 8px; font-size: 14px; }
+.feedback.done > div:first-child { opacity: .55; }
+.meter { height: 14px; border-radius: 7px; background: var(--line); overflow: hidden; }
+.meter i { display: block; height: 100%; border-radius: 7px; background: var(--ink); }
+.meter .high { background: var(--red); }
