@@ -726,8 +726,9 @@ function card(w) {
 
 // Small solid symbols, drawn in the text's own colour.
 const GYM_ICONS = {
-  house: ['House', '<path d="M12 3 2 11.500h3V21h5.500v-6h3v6H19v-9.500h3z"/>'],
-  plane: ['Airplane', '<path d="M21 16v-2l-8-5V3.500a1.500 1.500 0 0 0-3 0V9l-8 5v2l8-2.500V19l-2 1.500V22l3.500-1 3.500 1v-1.500L13 19v-5.500z"/>']
+  house: ['Home', '<path d="M12 3 2 11.500h3V21h5.500v-6h3v6H19v-9.500h3z"/>'],
+  plane: ['Away', '<path d="M21 16v-2l-8-5V3.500a1.500 1.500 0 0 0-3 0V9l-8 5v2l8-2.500V19l-2 1.500V22l3.500-1 3.500 1v-1.500L13 19v-5.500z"/>'],
+  random: ['Random', '<path fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round" d="M2.500 6.500H5.500C11.500 6.500 11 17.500 17 17.500H21M2.500 17.500H5.500C6.900 17.500 8 16.900 8.800 15.900M13.700 8.100C14.500 7.100 15.600 6.500 17 6.500H21M18.500 3.500 21.500 6.500 18.500 9.500M18.500 14.500 21.500 17.500 18.500 20.500"/>']
 };
 const gymIcon = key => GYM_ICONS[key] && h('span', { className: 'gymicon', innerHTML: `<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">${GYM_ICONS[key][1]}</svg>` });
 const gymName = g => g && h('span', { className: 'gymname' }, gymIcon(g.icon), g.name);
