@@ -488,7 +488,7 @@ begin
 end $$;
 create trigger check_title before update of title_id on public.profiles
   for each row execute function private.check_title();
-insert into public.titles (name, look) values ('Locked In', 'locked');
+insert into public.titles (name, look, min_days) values ('Locked In', 'locked', 0), ('The Lion Sin of Pride', 'lion', 60);
 revoke execute on function private.check_title() from public, anon, authenticated;
 
 commit;

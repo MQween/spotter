@@ -295,10 +295,23 @@ td { font-weight: 600; font-variant-numeric: tabular-nums; }
   background-image: repeating-linear-gradient(115deg, #000 0 28px, #74797e 34px 50px, #000 56px); background-size: 400px 100%;
   animation: locked 6s linear infinite; }
 @keyframes locked { from { background-position: -61.8px 0; } to { background-position: 0 0; } }
+/* The Lion Sin of Pride */
+.title.lion { position: relative; width: fit-content; font-weight: 700; color: transparent;
+  background: linear-gradient(100deg, #c4851a 0%, #e9b440 20%, #ffeeb0 36%, #e9b440 52%, #c4851a 68%, #f0c050 84%, #c4851a 100%) 0 0 / 220% 100%;
+  -webkit-background-clip: text; background-clip: text; animation: shine 14s linear infinite, glow 7s ease-in-out infinite; }
+@keyframes shine { to { background-position: 183.333% 0; } }
+@keyframes glow { 0%, 100% { filter: drop-shadow(0 0 1px rgba(255,190,60,.25)); } 50% { filter: drop-shadow(0 0 7px rgba(255,190,60,.95)); } }
+.title.lion::before, .title.lion::after { content: ''; position: absolute; inset: -5px -8px; pointer-events: none;
+  background-repeat: no-repeat; animation: glitter 5s ease-in-out infinite;
+  background-image: var(--star), var(--star), var(--star), var(--star);
+  --star: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath fill='%23fff7d6' d='M5 0 5.8 4.2 10 5 5.8 5.8 5 10 4.200 5.8 0 5 4.200 4.200z'/%3E%3C/svg%3E"); }
+.title.lion::before { background-size: 9px, 6px, 8px, 5px; background-position: 4% 10%, 37% 95%, 68% 5%, 97% 70%; }
+.title.lion::after { background-size: 6px, 9px, 5px, 7px; background-position: 18% 90%, 50% 0, 83% 95%, 99% 8%; animation-delay: -2.5s; }
+@keyframes glitter { 0%, 100% { opacity: 0; } 50% { opacity: 1; } }
 .flames { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-top: 14px; max-width: 460px; }
 .flames div { display: grid; justify-items: center; text-align: center; font-size: 14px; }
 .flames .flame { width: 44px; height: 44px; margin-bottom: 6px; }
-@media (prefers-reduced-motion: reduce) { .title.dead, .title.locked { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .title.dead, .title.locked, .title.lion, .title.lion::before, .title.lion::after { animation: none; } }
 .filters { margin-bottom: 12px; }
 .filters .off { color: var(--dim); background: none; box-shadow: inset 0 0 0 1px var(--line); }
 @media (max-width: 700px) { .pills { flex-wrap: wrap; overflow: visible; } }
