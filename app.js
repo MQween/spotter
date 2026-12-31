@@ -35,7 +35,7 @@ const db = cfg.url && cfg.key ? supabase.createClient(cfg.url, cfg.key) : null;
 let me = null, board = null, workouts = [], stickers = [], revivals = [], accounts = [], limit = PAGE, hasMore = false;
 let tab = 'workouts', month = '', picked = '', monthWorkouts = [], monthRevivals = [];
 let titles = [], worn = new Map(), hidden = new Set(), owner = null; // worn: who has which title, hidden: people hidden in the calendar
-let feedback = [], health = null, recent = [], gymTypes = [], gyms = [], badges = [], faces = new Map(), history = [], section = 'reactions', period = 30;
+let feedback = [], health = null, extraErrors = {}, recent = [], gymTypes = [], gyms = [], badges = [], faces = new Map(), history = [], section = 'reactions', period = 30;
 const urls = new Map(); // storage path -> { url, until }
 
 // ---------- Helpers ----------
@@ -230,7 +230,11 @@ async function load() {
     me.is_owner && tab === 'settings' ? db.rpc('app_health') : { data: health }
   ]);
   board = must(b); closesAt = board.closes_in == null ? 0 : Date.now() + board.closes_in * 1000; workouts = must(w); stickers = must(s); revivals = must(r); accounts = must(a);
-  gyms = must(g).sort((a, b) => !!a.builtin - !!b.builtin); gymTypes = must(gt); feedback = must(fb); health = must(hp);
+  gyms = must(g).sort((a, b) => !!a.builtin - !!b.builtin); gymTypes = must(gt);
+  // Extras: if one fails, only its own settings section says so.
+  extraErrors = { feedback: fb.error, health: hp.error };
+  if (!fb.error) feedback = fb.data;
+  if (!hp.error) health = hp.data;
   recent = [...new Set(must(used).map(r => r.sticker_id))]; badges = must(bd);
   faces = new Map(must(pr).map(x => [x.id, x.avatar_path]));
   titles = must(tt); worn = new Map(pr.data.map(x => [x.id, x.title_id])); owner = pr.data.find(x => x.is_owner)?.id;
@@ -881,8 +885,14 @@ async function react(w, sticker_id) {
 function reactBox(w, by) {
   if (!stickers.length) return stickerForm(w);
   const rank = s => { const i = recent.indexOf(s.id); return i < 0 ? recent.length : i; };
+  // A mouse wheel only turns up and down, so let it move the strip sideways instead of the page.
+  const wheel = e => {
+    if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+    e.preventDefault();
+    e.currentTarget.scrollLeft += e.deltaY * (e.deltaMode ? 30 : 1);
+  };
   const d = h('dialog', { className: 'reactbar', ariaLabel: 'React', onclick: e => { if (!e.target.closest('button')) d.close(); } },
-    h('div', { className: 'strip' }, [...stickers].sort((a, b) => rank(a) - rank(b)).map(s => {
+    h('div', { className: 'strip', onwheel: wheel }, [...stickers].sort((a, b) => rank(a) - rank(b)).map(s => {
       const own = w.reactions.some(r => r.user_id === me.id && r.sticker_id === s.id);
       const b = button('', async () => { await react(w, s.id); d.close(); }, own ? 'mine' : '');
       b.append(h('img', { className: 'sticker', src: src(s.image_path), alt: '' }));
@@ -948,11 +958,12 @@ function feedbackForm() {
     h('label', null, 'Tell us more', text), h('button', { className: 'primary' }, 'Send'));
   const d = dialog('Send feedback', form);
 }
+const extraFailed = e => h('div', { className: 'stack' }, h('p', null, `Couldn't load this. ${e.message}`), h('div', { className: 'row' }, button('Try again', reload)));
 function feedbackPart() {
   const sent = f => new Date(f.created_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
   return [
     h('div', { className: 'month' }, h('h2', null, 'Feedback'), button('Send feedback', feedbackForm, 'primary')),
-    feedback.length ? h('div', { className: 'list' }, feedback.map(f => h('div', { className: `person feedback ${f.done ? 'done' : ''}` },
+    extraErrors.feedback ? extraFailed(extraErrors.feedback) : feedback.length ? h('div', { className: 'list' }, feedback.map(f => h('div', { className: `person feedback ${f.done ? 'done' : ''}` },
       h('div', null, h('strong', null, f.kind), h('span', { className: 'dim' }, `  ${me.is_owner ? nameOf(f.user_id) + ', ' : ''}${sent(f)}${f.done ? ', done' : ''}`), h('p', null, f.body)),
       h('div', { className: 'row' },
         me.is_owner && button(f.done ? 'Reopen' : 'Done', async () => { must(await db.from('feedback').update({ done: !f.done }).eq('id', f.id)); await reload(); }, f.done ? 'quiet' : ''),
@@ -961,6 +972,7 @@ function feedbackPart() {
   ];
 }
 function healthPart() {
+  if (extraErrors.health) return [h('h2', null, 'App health'), extraFailed(extraErrors.health)];
   if (!health) return [h('h2', null, 'App health'), h('p', { className: 'dim' }, 'Loading...')];
   const MB = 1048576, size = b => b >= 1024 * MB ? `${(b / 1024 / MB).toFixed(2)} GB` : `${(b / MB).toFixed(1)} MB`;
   // What Supabase's free plan allows.
@@ -1185,7 +1197,7 @@ if (!db) {
   db.auth.onAuthStateChange((event, session) => setTimeout(() => {
     if (!session) {
       if (me || event === 'INITIAL_SESSION') {
-        me = null; urls.clear(); limit = PAGE; tab = 'workouts'; section = 'reactions'; health = null; month = picked = ''; hidden.clear();
+        me = null; urls.clear(); limit = PAGE; tab = 'workouts'; section = 'reactions'; health = null; feedback = []; month = picked = ''; hidden.clear();
         document.querySelectorAll('dialog').forEach(d => d.close());
         resetting = false;
         renderGate();
