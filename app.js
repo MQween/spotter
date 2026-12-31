@@ -600,7 +600,18 @@ function details(w) {
 
 const SONG_PAGE = /^https:\/\/(open\.spotify\.com|((www|m|on)\.)?soundcloud\.com)\/\S+$/;
 const SONG_COVER = /^https:\/\/([a-z0-9-]+\.)*(spotifycdn\.com|scdn\.co|sndcdn\.com)\/\S+$/;
-const NO_SONG = { song_url: null, song_title: null, song_image: null };
+const NO_SONG = { song_url: null, song_title: null, song_artist: null, song_image: null };
+const cut = (s, n) => [...s].slice(0, n).join('').trim() || null;
+// Spotify's lookup leaves the artist out, so our own function reads it. No answer just means no artist.
+async function spotifyArtist(path) {
+  const [, type, id] = path.match(/\/(track|album)\/([A-Za-z0-9]{22})$/) || [];
+  if (!id) return null;
+  try {
+    const slow = new Promise(r => setTimeout(r, 9000, {}));
+    const { data } = await Promise.race([db.functions.invoke('song-artist', { body: { type, id } }), slow]);
+    return data?.artist || null;
+  } catch { return null; }
+}
 // Both services look a link up for free, without an account. Accepts the whole text their share buttons copy.
 async function findSong(text) {
   if (!text) return NO_SONG;
@@ -610,14 +621,18 @@ async function findSong(text) {
   const url = `https://${link.hostname}${link.pathname}`; // drops the tracking on the end
   if (!SONG_PAGE.test(url)) throw new Error('Paste a song link from Spotify or SoundCloud.');
   const from = link.hostname === 'open.spotify.com' ? 'https://open.spotify.com' : 'https://soundcloud.com';
+  const spotify = from.includes('spotify'), artist = spotify ? spotifyArtist(link.pathname) : null;
   let info;
   try {
     const res = await fetch(`${from}/oembed?format=json&url=${encodeURIComponent(url)}`, { signal: AbortSignal.timeout(10000), referrerPolicy: 'no-referrer' });
     if (res.ok) info = await res.json();
   } catch { /* same message below */ }
-  const title = info?.title?.trim();
+  let title = info?.title?.trim();
   if (!title) throw new Error("Couldn't find that song. Check the link, or clear it to save without one.");
-  return { song_url: url, song_title: [...title].slice(0, 200).join(''), song_image: SONG_COVER.test(info.thumbnail_url) ? info.thumbnail_url : null };
+  const by = spotify ? await artist : info.author_name?.trim();
+  // SoundCloud titles read "Song by Artist". The artist gets its own line instead.
+  if (!spotify && by && title.endsWith(` by ${by}`)) title = title.slice(0, -` by ${by}`.length).trim() || title;
+  return { song_url: url, song_title: cut(title, 200), song_artist: by ? cut(by, 200) : null, song_image: SONG_COVER.test(info.thumbnail_url) ? info.thumbnail_url : null };
 }
 const NOTE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l11-2v13M9 18a3 3 0 1 1-3-3h3M20 16a3 3 0 1 1-3-3h3" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
 function song(s) {
@@ -625,11 +640,11 @@ function song(s) {
   const blank = () => h('span', { className: 'cover', innerHTML: NOTE_ICON });
   const cover = s.song_image ? h('img', { className: 'cover', src: s.song_image, alt: '', loading: 'lazy', referrerPolicy: 'no-referrer', onerror: () => cover.replaceWith(blank()) }) : blank();
   return h('a', { className: 'song', href: s.song_url, target: '_blank', rel: 'noopener noreferrer' }, cover,
-    h('span', null, h('strong', null, s.song_title), h('span', { className: 'dim' }, s.song_url.includes('spotify') ? 'Spotify' : 'SoundCloud')));
+    h('span', null, h('strong', null, s.song_title), h('span', { className: 'dim' }, s.song_artist || (s.song_url.includes('spotify') ? 'Spotify' : 'SoundCloud'))));
 }
 // The link box with its preview. ready() gives the columns to save, once the lookup is done.
 function songField(w) {
-  const kept = w?.song_url ? { song_url: w.song_url, song_title: w.song_title, song_image: w.song_image } : NO_SONG;
+  const kept = w?.song_url ? { song_url: w.song_url, song_title: w.song_title, song_artist: w.song_artist, song_image: w.song_image } : NO_SONG;
   const input = h('input', { id: 'song', type: 'text', inputMode: 'url', autocomplete: 'off', placeholder: 'Paste a Spotify or SoundCloud link', value: kept.song_url || '' });
   const preview = h('div', { className: 'preview', ariaLive: 'polite' });
   let job = { text: input.value, done: Promise.resolve(kept) };

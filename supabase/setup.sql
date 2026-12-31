@@ -435,4 +435,10 @@ alter table public.workouts
   add constraint whole_song check ((song_url is null) = (song_title is null) and (song_image is null or song_url is not null));
 grant insert (song_url, song_title, song_image), update (song_url, song_title, song_image) on public.workouts to authenticated;
 
+-- The song's artist.
+alter table public.workouts
+  add column song_artist text check (char_length(btrim(song_artist)) between 1 and 200),
+  add constraint artist_needs_song check (song_artist is null or song_url is not null);
+grant insert (song_artist), update (song_artist) on public.workouts to authenticated;
+
 commit;
