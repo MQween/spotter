@@ -16,12 +16,13 @@ const { h, app, toastBox } = (() => {
 
 // Category colours follow Olympic plate colours.
 const COLOURS = {
-  'Push': '#e5383b', 'Pull': '#3b82e0', 'Legs': '#46a758', 'Upper Body': '#a35ce6',
-  'Lower Body': '#f2c230', 'Full Body': '#f3f1ec', 'Arms': '#f07f3c', 'Other': '#6d7277'
+  'Push': '#e5383b', 'Pull': '#3b82e0', 'Legs': '#46a758', 'Full Body': '#f3f1ec',
+  'Upper Body': '#a35ce6', 'Lower Body': '#f2c230', 'Arms': '#f07f3c', 'Other': '#6d7277'
 };
 const INTENSITY = ['Chilling!!', 'Maintenance', 'Light Weight Baby'];
+const EFFORT_COLOURS = { 'Chilling!!': '#efe2c0', 'Maintenance': '#89cff0', 'Light Weight Baby': '#dc143c' }; // Analysis only
 // Chart colours, the same on both phones: the owner is black, the buddy grey.
-// Workout type bars only start in them, then blend into the type's colour over this many pixels.
+// Workout type and intensity bars only start in them, then blend into their own colour over this many pixels.
 const PEOPLE = { owner: ['#000', 54], buddy: ['#b4b8bc', 36] };
 const MAX_UPLOAD = 50 * 1024 * 1024;
 const PAGE = 20;
@@ -505,11 +506,12 @@ const TABS = { workouts: ['Workouts', workoutsTab], calendar: ['Calendar', calen
 const todo = () => accounts.some(a => a.status === 'pending') || revivals.some(r => r.user_id !== me.id) || Boolean(badgeNotice());
 
 function renderMain() {
+  if (!launched) { launched = true; showCounts(7000); }
   app.replaceChildren(
     h('header', null, h('h1', null, 'Spotter')),
     h('main', null, TABS[tab][1]()),
     h('nav', { ariaLabel: 'Sections' }, Object.entries(TABS).map(([k, [label]]) => {
-      const b = h('button', { type: 'button', 'aria-current': k === tab ? 'page' : null, onclick: () => openTab(k) },
+      const b = h('button', { type: 'button', 'aria-current': k === tab ? 'page' : null, onclick: () => { if (k === 'workouts') showCounts(4000); openTab(k); } },
         h('span', { innerHTML: `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k]}</svg>` }), label);
       if (k === 'workouts' && tab !== k && todo()) b.append(h('i', { title: 'Something needs your approval' }));
       return b;
@@ -690,6 +692,17 @@ function songField(w) {
   show(song(kept));
   return { ready, el: h('div', { className: 'songfield' }, h('label', null, 'Song (optional)', input), preview) };
 }
+// Photo numbers show for a moment, then fade: on every photo after opening the app or the tab, on one after touching it.
+let countTimer, launched = false;
+function showCounts(ms) {
+  clearTimeout(countTimer); document.body.classList.add('counts');
+  countTimer = setTimeout(() => document.body.classList.remove('counts'), ms);
+}
+function touched(e) {
+  const p = e.currentTarget;
+  clearTimeout(p.fade); p.classList.add('on');
+  p.fade = setTimeout(() => p.classList.remove('on'), 4000);
+}
 function card(w) {
   const mine = w.user_id === me.id;
   const seen = new Map();
@@ -706,7 +719,7 @@ function card(w) {
   });
   return h('article', { className: 'card' },
     onPhoto && h('div', { className: 'shot' },
-      h('div', { className: 'photos' }, w.photos.map((p, i) => h('button', {
+      h('div', { className: 'photos', onpointerdown: touched, onscroll: touched }, w.photos.map((p, i) => h('button', {
         type: 'button', ariaLabel: `Open photo ${i + 1} of ${w.photos.length}`,
         onclick: () => dialog(w.title, h('img', { src: src(p), alt: w.title }), 'photo')
       }, h('img', { src: src(p), alt: '', loading: 'lazy' }), w.photos.length > 1 && h('span', { className: 'nth', ariaHidden: 'true' }, `${i + 1}/${w.photos.length}`)))),
@@ -1061,7 +1074,7 @@ function analysisTab() {
           row('Best streak ever', m => m.streak.best))),
         people.length > 1 && h('p', { className: 'dim' }, `You trained together on ${days(together)}.`)),
       bars('Workout types', Object.keys(COLOURS).map(c => [c, w => w.category === c]), COLOURS),
-      bars('Intensity', INTENSITY.map(x => [x, w => w.intensity === x])),
+      bars('Intensity', INTENSITY.map(x => [x, w => w.intensity === x]), EFFORT_COLOURS),
       bars('Gyms', gyms.map(g => [gymText(g), w => w.gym_id === g.id, gymName(g)])))
   ];
 }
@@ -1115,6 +1128,7 @@ if (!db) {
     } else if (me?.id !== session.user.id) { me = { id: session.user.id, email: session.user.email }; reload().catch(failed); }
   }));
   document.addEventListener('visibilitychange', quietRefresh);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) showCounts(7000); }); // phones reopen the app without reloading it
   setInterval(quietRefresh, 60000);
   setInterval(tick, 1000);
   document.addEventListener('visibilitychange', checkVersion);
