@@ -34,7 +34,7 @@ const db = cfg.url && cfg.key ? supabase.createClient(cfg.url, cfg.key) : null;
 let me = null, board = null, workouts = [], stickers = [], revivals = [], accounts = [], limit = PAGE, hasMore = false;
 let tab = 'workouts', month = '', picked = '', monthWorkouts = [], monthRevivals = [];
 let titles = [], worn = new Map(), hidden = new Set(), owner = null; // worn: who has which title, hidden: people hidden in the calendar
-let gyms = [], badges = [], faces = new Map(), history = [], section = 'reactions', period = 30;
+let gymTypes = [], gyms = [], badges = [], faces = new Map(), history = [], section = 'reactions', period = 30;
 const urls = new Map(); // storage path -> { url, until }
 
 // ---------- Helpers ----------
@@ -212,20 +212,21 @@ async function load() {
   if (!profile) { await db.auth.signOut(); return; }
   me = { ...me, ...profile };
   if (me.status !== 'approved') return renderWaiting();
-  const [b, w, s, r, a, g, bd, pr, tt] = await Promise.all([
+  const [b, w, s, r, a, g, bd, pr, tt, gt] = await Promise.all([
     db.rpc('get_board'),
     db.from('workouts').select(WORKOUT)
       .order('workout_date', { ascending: false }).order('created_at', { ascending: false }).limit(limit + 1),
     db.from('stickers').select().order('created_at'),
     db.from('revivals').select().eq('status', 'pending'),
     me.is_owner ? db.rpc('list_accounts') : { data: [] },
-    db.from('gyms').select().order('name'),
+    db.from('gyms').select().order('name').order('location'),
     db.from('badges').select().neq('status', 'rejected').order('created_at', { ascending: false }),
     db.from('profiles').select('id, avatar_path, title_id, is_owner').eq('status', 'approved'),
-    db.from('titles').select().order('min_days').order('name')
+    db.from('titles').select().order('min_days').order('name'),
+    db.from('gym_types').select()
   ]);
   board = must(b); closesAt = board.closes_in == null ? 0 : Date.now() + board.closes_in * 1000; workouts = must(w); stickers = must(s); revivals = must(r); accounts = must(a);
-  gyms = must(g); badges = must(bd);
+  gyms = must(g); gymTypes = must(gt); badges = must(bd);
   faces = new Map(must(pr).map(x => [x.id, x.avatar_path]));
   titles = must(tt); worn = new Map(pr.data.map(x => [x.id, x.title_id])); owner = pr.data.find(x => x.is_owner)?.id;
   hasMore = workouts.length > limit;
@@ -615,7 +616,7 @@ function details(w) {
   const other = board.members.find(m => m.id !== w.user_id);
   const parts = [
     w.intensity && `Intensity: ${w.intensity}`,
-    gymName(gyms.find(g => g.id === w.gym_id)),
+    gymName(gyms.find(g => g.id === w.gym_id), w.user_id),
     w.together && (other ? `Trained with ${other.id === me.id ? 'you' : other.name}` : 'Trained together')
   ].filter(Boolean);
   return parts.length > 0 && h('div', { className: 'facts' }, parts.map(x => h('span', null, x)));
@@ -731,34 +732,52 @@ const GYM_ICONS = {
   random: ['Random', '<path fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round" d="M2.500 6.500H5.500C11.500 6.500 11 17.500 17 17.500H21M2.500 17.500H5.500C6.900 17.500 8 16.900 8.800 15.900M13.700 8.100C14.500 7.100 15.600 6.500 17 6.500H21M18.500 3.500 21.500 6.500 18.500 9.500M18.500 14.500 21.500 17.500 18.500 20.500"/>']
 };
 const gymIcon = key => GYM_ICONS[key] && h('span', { className: 'gymicon', innerHTML: `<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">${GYM_ICONS[key][1]}</svg>` });
-const gymName = g => g && h('span', { className: 'gymname' }, gymIcon(g.icon), g.name);
-// Adds a gym, or changes the symbol of one you added.
+// What a gym is to someone: their own choice, or else the other person's. The other's home is away for them.
+function gymType(g, user = me.id) {
+  const set = gymTypes.filter(t => t.gym_id === g.id && board.members.some(m => m.id === t.user_id));
+  const own = set.find(t => t.user_id === user);
+  if (own) return own.type;
+  const other = set[0]?.type;
+  return other === 'house' ? 'plane' : other;
+}
+const gymName = (g, user) => g && h('span', { className: 'gymname' }, gymIcon(gymType(g, user)), g.name, g.location && h('span', { className: 'place' }, ` ${g.location}`));
+const gymText = g => [g.name, g.location].filter(Boolean).join(', ');
+// Adds a gym or edits one. Only the person who added it can rename it, but the type is everyone's own.
 function gymForm(g) {
-  const name = h('input', { id: 'text', required: true, maxLength: 40 });
-  const pick = (key, ...text) => h('label', null, h('input', { type: 'radio', name: 'icon', value: key, checked: (g?.icon || '') === key }), h('span', null, ...text));
+  const mine = !g || g.created_by === me.id, now = g && gymType(g) || '';
+  const name = h('input', { id: 'text', required: true, maxLength: 40, value: g?.name || '', placeholder: 'The gym group' });
+  const place = h('input', { id: 'place', maxLength: 60, value: g?.location || '' });
+  const pick = (key, ...text) => h('label', null, h('input', { type: 'radio', name: 'type', value: key, checked: now === key }), h('span', null, ...text));
+  let id = g?.id;
   const form = h('form', { onsubmit: e => {
     e.preventDefault();
     act(form.querySelector('.primary'), async () => {
-      const icon = new FormData(form).get('icon') || null;
-      if (g) must(await db.from('gyms').update({ icon }).eq('id', g.id));
-      else {
-        const known = gyms.length;
-        await addGym(name.value, icon);
+      const type = new FormData(form).get('type') || null, location = place.value.trim() || null;
+      if (!id) {
+        const known = gyms.length, added = await addGym(name.value, location);
         if (gyms.length === known) throw new Error('That gym is already on the list.');
+        id = added;
+      } else if (mine) {
+        if (!name.value.trim()) throw new Error('Enter the gym name.');
+        const { error } = await db.from('gyms').update({ name: name.value.trim(), location }).eq('id', id);
+        if (error) throw error.code === '23505' ? new Error('That gym is already on the list.') : error;
       }
+      if (type !== (now || null)) must(await db.from('gym_types').upsert({ gym_id: id, type }, { onConflict: 'gym_id,user_id' }));
       d.close(); await reload();
     });
-  } }, !g && h('label', null, 'Gym name', name),
-    h('fieldset', null, h('legend', null, 'Symbol (optional)'), h('div', { className: 'choices' }, pick('', 'None'), Object.entries(GYM_ICONS).map(([k, [text]]) => pick(k, gymIcon(k), text)))),
+  } }, mine && h('label', null, 'Gym', name), mine && h('label', null, 'Location (optional)', place),
+    h('fieldset', null, h('legend', null, 'Gym type (optional)'), h('div', { className: 'choices' }, pick('', 'None'), Object.entries(GYM_ICONS).map(([k, [text]]) => pick(k, gymIcon(k), text)))),
+    h('p', { className: 'dim' }, 'The type is yours. Your home gym shows as Away for the other person, unless they choose something else.'),
+    g && mine && h('p', { className: 'dim' }, 'A new name also shows on every workout already logged there.'),
     h('button', { className: 'primary' }, g ? 'Save' : 'Add gym'));
-  const d = dialog(g ? g.name : 'Add a gym', form);
+  const d = dialog(g ? (mine ? 'Edit gym' : gymText(g)) : 'Add a gym', form);
 }
-async function addGym(name, icon = null) {
+async function addGym(name, location = null) {
   name = name.trim();
   if (!name) throw new Error('Enter the gym name.');
-  const same = gyms.find(g => g.name.trim().toLowerCase() === name.toLowerCase());
+  const same = gyms.find(g => gymText(g).toLowerCase() === gymText({ name, location }).toLowerCase());
   if (same) return same.id;
-  const { data, error } = await db.from('gyms').insert({ name, icon }).select().single();
+  const { data, error } = await db.from('gyms').insert({ name, location }).select().single();
   if (error) throw error.code === '23505' ? new Error('That gym is already on the list. Close this and open it again to pick it.') : error;
   gyms.push(data); // so trying again after an error doesn't add it twice
   return data.id;
@@ -776,7 +795,7 @@ function workoutForm(w) {
   const gymList = h('select', { id: 'gym', onchange: () => {
     newGym.hidden = gymList.value !== 'new'; newGym.required = !newGym.hidden;
     if (!newGym.hidden) newGym.focus();
-  } }, h('option', { value: '' }, 'Not set'), gyms.map(g => h('option', { value: g.id, selected: g.id === gym }, g.name)), h('option', { value: 'new' }, 'Add a new gym'));
+  } }, h('option', { value: '' }, 'Not set'), gyms.map(g => h('option', { value: g.id, selected: g.id === gym }, gymText(g) + (gymType(g) ? ` (${GYM_ICONS[gymType(g)]?.[0]})` : ''))), h('option', { value: 'new' }, 'Add a new gym'));
   // Intensity is optional, so tapping the chosen one clears it.
   const effort = x => {
     const input = h('input', { type: 'radio', name: 'intensity', value: x, checked: w?.intensity === x });
@@ -938,10 +957,12 @@ function titlesPart() {
 function gymsPart() {
   return [
     h('div', { className: 'month' }, h('h2', null, 'Gyms'), button('Add a gym', () => gymForm(), 'primary')),
-    gyms.length ? h('div', { className: 'list' }, gyms.map(g => h('div', { className: 'person' }, h('strong', null, gymName(g)),
-      g.created_by === me.id ? h('div', { className: 'row' }, button('Symbol', () => gymForm(g), 'quiet'), button('Delete', () => confirmBox(`Delete ${g.name}?`, 'Workouts logged there stay, but no longer show a gym.', 'Delete', async () => {
-        must(await db.from('gyms').delete().eq('id', g.id)); await reload();
-      }), 'quiet')) : h('span', { className: 'dim' }, `Added by ${nameOf(g.created_by)}`))))
+    gyms.length ? h('div', { className: 'list' }, gyms.map(g => h('div', { className: 'person' },
+      h('div', null, h('strong', null, gymName(g)), g.created_by !== me.id && h('p', { className: 'dim' }, `Added by ${nameOf(g.created_by)}`)),
+      h('div', { className: 'row' }, button('Edit', () => gymForm(g), 'quiet'),
+        g.created_by === me.id && button('Delete', () => confirmBox(`Delete ${gymText(g)}?`, 'Workouts logged there stay, but no longer show a gym.', 'Delete', async () => {
+          must(await db.from('gyms').delete().eq('id', g.id)); await reload();
+        }), 'quiet')))))
       : h('p', { className: 'empty' }, 'No gyms yet. Add the ones you use and pick them when you log.')
   ];
 }
@@ -1035,7 +1056,7 @@ function analysisTab() {
         people.length > 1 && h('p', { className: 'dim' }, `You trained together on ${days(together)}.`)),
       bars('Workout types', Object.keys(COLOURS).map(c => [c, w => w.category === c]), COLOURS),
       bars('Intensity', INTENSITY.map(x => [x, w => w.intensity === x])),
-      bars('Gyms', gyms.map(g => [g.name, w => w.gym_id === g.id, gymName(g)])))
+      bars('Gyms', gyms.map(g => [gymText(g), w => w.gym_id === g.id, gymName(g)])))
   ];
 }
 

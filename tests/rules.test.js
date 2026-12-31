@@ -158,12 +158,19 @@ test('gyms are shared, unique, and only their maker can delete them', async () =
   assert.ifError((await A.from('gyms').delete().eq('id', g.data.id)).error);
   assert.equal((await B.from('workouts').select().eq('id', w.data.id).single()).data.gym_id, null);
 });
-test('gym symbols: only the person who added the gym can change it', async () => {
-  const g = (await A.from('gyms').insert({ name: 'Symbol gym', icon: 'house' }).select().single()).data; assert.equal(g.icon, 'house');
-  assert.ifError((await A.from('gyms').update({ icon: 'plane' }).eq('id', g.id)).error);
-  assert.equal((await B.from('gyms').update({ icon: null }).eq('id', g.id).select()).data.length, 0);
-  assert.ok((await A.from('gyms').update({ name: 'Renamed' }).eq('id', g.id)).error); assert.ok((await A.from('gyms').update({ icon: '<svg>' }).eq('id', g.id)).error);
-  await A.from('gyms').delete().eq('id', g.id);
+test('gyms: only whoever added one renames it, and everyone has their own type', async () => {
+  const g = (await A.from('gyms').insert({ name: 'Group', location: 'North' }).select().single()).data;
+  assert.ifError((await A.from('gyms').insert({ name: 'Group', location: 'South' })).error, 'another branch');
+  assert.ok((await A.from('gyms').insert({ name: 'group', location: ' north' })).error, 'same branch');
+  assert.ifError((await A.from('gyms').update({ name: 'The Group', location: 'Centre' }).eq('id', g.id)).error);
+  assert.equal((await B.from('gyms').update({ name: 'hacked' }).eq('id', g.id).select()).data.length, 0);
+  assert.ok((await A.from('gyms').update({ name: ' ' }).eq('id', g.id)).error);
+  const set = (who, type) => who.from('gym_types').upsert({ gym_id: g.id, type }, { onConflict: 'gym_id,user_id' });
+  assert.ifError((await set(A, 'house')).error); assert.ifError((await set(B, 'random')).error); assert.ifError((await set(B, null)).error);
+  assert.deepEqual((await A.from('gym_types').select('type').order('type')).data.map(t => t.type), ['house', null]);
+  assert.ok((await B.from('gym_types').insert({ gym_id: g.id, user_id: A.id, type: 'plane' })).error, "someone else's type");
+  assert.ok((await set(C, 'house')).error); assert.equal((await C.from('gym_types').select()).data.length, 0); assert.ok((await set(A, '<svg>')).error);
+  await A.from('gyms').delete().eq('name', 'Group'); await A.from('gyms').delete().eq('id', g.id); assert.equal((await A.from('gym_types').select()).data.length, 0);
 });
 test('songs only link to Spotify or SoundCloud', async () => {
   setDay(20); const w = (await log(A, 20)).data;

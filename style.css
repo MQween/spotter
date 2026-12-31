@@ -230,7 +230,7 @@ img.badge { border: 1px solid #fff; object-fit: cover; }
 .showcase h2 { font-size: 28px; overflow-wrap: anywhere; }
 .showcase .face { width: 88px; height: 88px; font-size: 42px; }
 .showcase p { overflow-wrap: anywhere; }
-.gymname { padding: 0; }
+.place { margin-left: .4em; font-size: .667em; font-weight: 500; color: #c3c5c6; } /* two thirds of the gym's name, and softer */
 .gymicon svg { display: inline-block; width: 1.1em; height: 1.1em; margin-right: 6px; vertical-align: -.16em; }
 .choices .gymicon { display: contents; }
 .choices .gymicon svg { margin: 0; }
