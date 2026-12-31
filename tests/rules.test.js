@@ -68,6 +68,14 @@ test('the day before yesterday is open only until 2:30 am', async () => {
   const at = t => sql(`select (timestamptz '${t}' at time zone 'Europe/London')::time <= time '02:30'`);
   assert.deepEqual(['2026-01-05 02:30Z', '2026-01-05 02:31Z', '2026-07-05 01:30Z', '2026-07-05 01:31Z', '2026-07-04 22:59Z', '2026-07-04 23:00Z'].map(at), ['t', 'f', 't', 'f', 'f', 't'], 'UK time, winter and summer');
 });
+test('the countdown runs to 2:30 am UK time', async () => {
+  setLate(false); assert.equal((await A.rpc('get_board')).data.closes_in, null);
+  setLate(true); assert.ok((await A.rpc('get_board')).data.closes_in >= 0);
+  const body = sql(`select prosrc from pg_proc where proname = 'log_closes_in'`);
+  const at = t => sql(body.replace('now()', `timestamptz '${t}'`));
+  assert.deepEqual(['2026-01-05 02:00Z', '2026-07-05 01:00Z', '2026-07-05 01:29:59Z', '2026-01-05 02:30Z', '2026-01-05 00:00Z'].map(at), ['1800', '1800', '1', '0', '9000']);
+  setLate(false);
+});
 test('a late-night log can still save a streak', async () => {
   wipeLogs(); setDay(1); await log(A, 1); setDay(6); setLate(true);
   assert.equal((await streak(A)).state, 'broken');

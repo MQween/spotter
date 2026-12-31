@@ -220,7 +220,7 @@ async function load() {
     db.from('badges').select().neq('status', 'rejected').order('created_at', { ascending: false }),
     db.from('profiles').select('id, avatar_path').eq('status', 'approved')
   ]);
-  board = must(b); workouts = must(w); stickers = must(s); revivals = must(r); accounts = must(a);
+  board = must(b); closesAt = board.closes_in == null ? 0 : Date.now() + board.closes_in * 1000; workouts = must(w); stickers = must(s); revivals = must(r); accounts = must(a);
   gyms = must(g); badges = must(bd);
   faces = new Map(must(pr).map(x => [x.id, x.avatar_path]));
   hasMore = workouts.length > limit;
@@ -374,6 +374,26 @@ function badge() {
   const b = liveBadge();
   return b ? h('img', { className: 'badge', src: src(b.image_path), alt: 'Streak badge' }) : h('span', { className: 'badge flame', innerHTML: FLAME });
 }
+// Last 30 minutes for logging the day before yesterday. The time left comes from the database, not the phone's clock.
+let closesAt = 0;
+const extraDay = () => shift(board.today, -2);
+const weekday = iso => pretty(iso).split(/[ ,]/)[0];
+const countdown = () => {
+  queueMicrotask(tick); // fill it in as soon as it is on the page
+  return h('p', { className: 'countdown', role: 'timer', hidden: true }, h('b'), ` left to log ${weekday(extraDay())}`);
+};
+function tick() {
+  const left = Math.ceil((closesAt - Date.now()) / 1000);
+  document.querySelectorAll('.countdown').forEach(c => {
+    c.hidden = left <= 0 || left > 1800;
+    c.firstChild.textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+  });
+  if (closesAt && left <= 0) {
+    // Too late now, so an open form can't pick that day any more.
+    document.querySelectorAll('dialog input[name=date]').forEach(i => { if (i.value === extraDay()) { i.checked = false; i.disabled = true; } });
+    if (left < 0) { closesAt = 0; quietRefresh(); }
+  }
+}
 function badgeNotice() {
   const b = waitingBadge();
   if (!b || b.created_by === me.id) return null;
@@ -411,7 +431,7 @@ function reviveNotice() {
   return h('section', { className: 'notice' },
     h('h2', null, `Your ${s.lost_length}-day streak died`),
     h('p', null, `Do 100 push-ups by the end of ${dayName(s.revive_by).toLowerCase() === 'today' ? 'today' : pretty(s.revive_by)} and it comes back. Your buddy checks the proof.`),
-    late && h('p', { className: 'dim' }, `Trained ${dayName(third) === 'Yesterday' ? 'yesterday' : `on ${pretty(third).split(/[ ,]/)[0]}`} and forgot to log it? Log it ${dayName(third) === 'Yesterday' ? 'now' : 'by 2:30 am'} and the streak survives without push-ups.`),
+    late && h('p', { className: 'dim' }, `Trained ${dayName(third) === 'Yesterday' ? 'yesterday' : `on ${weekday(third)}`} and forgot to log it? Log it ${dayName(third) === 'Yesterday' ? 'now' : 'by 2:30 am'} and the streak survives without push-ups.`),
     h('div', { className: 'row' }, button('Send push-up proof', reviveForm, 'primary')));
 }
 function reviveForm() {
@@ -482,6 +502,7 @@ function workoutsTab() {
   return [
     ...accounts.filter(a => a.status === 'pending').map(requestNotice),
     h('div', { className: 'streaks' }, board.members.map(streakPanel)),
+    closesAt > 0 && !workouts.some(w => w.user_id === me.id && w.workout_date === extraDay()) && countdown(),
     badgeNotice(),
     reviveNotice(),
     ...revivals.filter(r => r.user_id !== me.id).map(reviewNotice),
@@ -666,7 +687,7 @@ function workoutForm(w) {
     }
   },
     !w && h('fieldset', null, h('legend', null, 'When'), h('div', { className: 'choices' },
-      open.map((d, i) => radio('date', d, `${i < 2 ? dayName(d) : pretty(d).split(/[ ,]/)[0]}, ${short(d)}`, i === 0)))),
+      open.map((d, i) => radio('date', d, `${i < 2 ? dayName(d) : weekday(d)}, ${short(d)}`, i === 0))), closesAt > 0 && countdown()),
     h('label', null, 'Title', h('input', { id: 'title', name: 'title', required: true, maxLength: 80, value: w?.title || '', placeholder: 'Heavy push day' })),
     h('fieldset', null, h('legend', null, 'Category'), h('div', { className: 'choices' },
       Object.entries(COLOURS).map(([c, css]) => radio('category', c, c, w?.category === c, 'cat', css)))),
@@ -917,6 +938,7 @@ if (!db) {
   }));
   document.addEventListener('visibilitychange', quietRefresh);
   setInterval(quietRefresh, 60000);
+  setInterval(tick, 1000);
   document.addEventListener('visibilitychange', checkVersion);
   setInterval(checkVersion, 5 * 60000);
   checkVersion();

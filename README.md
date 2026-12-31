@@ -6,7 +6,7 @@ Built with plain HTML, CSS and JavaScript on top of Supabase (Postgres, Auth, St
 
 ## Rules
 
-- Workouts can be logged for today or yesterday, in UK time. Until 2:30 am the day before yesterday is open too. The date can't be edited later.
+- Workouts can be logged for today or yesterday, in UK time. Until 2:30 am the day before yesterday is open too, with a countdown for the last 30 minutes. The date can't be edited later.
 - A day without a workout is a rest day. Two in a row are fine and count towards the streak. A third kills it.
 - A dead streak can be revived with 100 push-ups on either of the next two days, once every 30 days. The other person approves the proof. The missed day that killed the streak isn't counted.
 - The first account created is the owner. Everyone else sees nothing until the owner approves them. The group is capped at two people (`private.max_members()` in `supabase/setup.sql`).

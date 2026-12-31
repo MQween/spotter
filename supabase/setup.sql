@@ -27,6 +27,11 @@ create function private.earliest_log() returns date
 language sql stable set search_path = '' as $$
   select private.today() - case when private.is_late_night() then 2 else 1 end
 $$;
+-- Seconds until that extra day closes, or null when it isn't open. Drives the countdown.
+create function private.log_closes_in() returns integer
+language sql stable set search_path = '' as $$
+  select case when private.is_late_night() then greatest(0, ceil(extract(epoch from time '02:30' - (now() at time zone 'Europe/London')::time)))::int end
+$$;
 
 -- ---------- Tables ----------
 
@@ -243,7 +248,7 @@ language plpgsql stable security definer set search_path = '' as $$
 declare t date := private.today();
 begin
   if not private.is_approved() then raise exception 'Waiting for approval.'; end if;
-  return jsonb_build_object('today', t, 'earliest', private.earliest_log(), 'members', (
+  return jsonb_build_object('today', t, 'earliest', private.earliest_log(), 'closes_in', private.log_closes_in(), 'members', (
     select jsonb_agg(jsonb_build_object(
       'id', p.id, 'name', p.display_name, 'streak', private.streak(p.id),
       'days', (

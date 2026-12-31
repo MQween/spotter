@@ -274,3 +274,6 @@ td { font-weight: 600; font-variant-numeric: tabular-nums; }
   .pills button { padding-inline: 13px; }
   .week small { word-spacing: 100vw; } /* day above month, on every column */
 }
+
+.countdown { margin-top: 10px; font-size: 14px; color: var(--dim); }
+.countdown b { color: var(--ink); font-variant-numeric: tabular-nums; }
