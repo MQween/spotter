@@ -17,11 +17,12 @@ const { h, app, toastBox } = (() => {
 // Category colours follow Olympic plate colours.
 const COLOURS = {
   'Push': '#e5383b', 'Pull': '#3b82e0', 'Legs': '#46a758', 'Upper Body': '#a35ce6',
-  'Lower Body': '#f2c230', 'Full Body': '#f3f1ec', 'Arms': '#f07f3c', 'Other': '#8b9096'
+  'Lower Body': '#f2c230', 'Full Body': '#f3f1ec', 'Arms': '#f07f3c', 'Other': '#6d7277'
 };
 const INTENSITY = ['Chilling!!', 'Maintenance', 'Light Weight Baby'];
-const PEOPLE = ['#3987e5', '#d95926']; // chart colours for you and your buddy, checked for colour blindness
-const STARTS = { owner: ['#000', 54], buddy: ['#b4b8bc', 36] }; // how workout type bars start, and how many pixels they blend over. The same on both phones
+// Chart colours, the same on both phones: the owner is black, the buddy grey.
+// Workout type bars only start in them, then blend into the type's colour over this many pixels.
+const PEOPLE = { owner: ['#000', 54], buddy: ['#b4b8bc', 36] };
 const MAX_UPLOAD = 50 * 1024 * 1024;
 const PAGE = 20;
 
@@ -614,7 +615,7 @@ function details(w) {
   const other = board.members.find(m => m.id !== w.user_id);
   const parts = [
     w.intensity && `Intensity: ${w.intensity}`,
-    gyms.find(g => g.id === w.gym_id)?.name,
+    gymName(gyms.find(g => g.id === w.gym_id)),
     w.together && (other ? `Trained with ${other.id === me.id ? 'you' : other.name}` : 'Trained together')
   ].filter(Boolean);
   return parts.length > 0 && h('div', { className: 'facts' }, parts.map(x => h('span', null, x)));
@@ -723,12 +724,40 @@ function card(w) {
 
 // ---------- Logging ----------
 
-async function addGym(name) {
+// Small solid symbols, drawn in the text's own colour.
+const GYM_ICONS = {
+  house: ['House', '<path d="M12 3 2 11.500h3V21h5.500v-6h3v6H19v-9.500h3z"/>'],
+  plane: ['Airplane', '<path d="M21 16v-2l-8-5V3.500a1.500 1.500 0 0 0-3 0V9l-8 5v2l8-2.500V19l-2 1.500V22l3.500-1 3.500 1v-1.500L13 19v-5.500z"/>']
+};
+const gymIcon = key => GYM_ICONS[key] && h('span', { className: 'gymicon', innerHTML: `<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">${GYM_ICONS[key][1]}</svg>` });
+const gymName = g => g && h('span', { className: 'gymname' }, gymIcon(g.icon), g.name);
+// Adds a gym, or changes the symbol of one you added.
+function gymForm(g) {
+  const name = h('input', { id: 'text', required: true, maxLength: 40 });
+  const pick = (key, ...text) => h('label', null, h('input', { type: 'radio', name: 'icon', value: key, checked: (g?.icon || '') === key }), h('span', null, ...text));
+  const form = h('form', { onsubmit: e => {
+    e.preventDefault();
+    act(form.querySelector('.primary'), async () => {
+      const icon = new FormData(form).get('icon') || null;
+      if (g) must(await db.from('gyms').update({ icon }).eq('id', g.id));
+      else {
+        const known = gyms.length;
+        await addGym(name.value, icon);
+        if (gyms.length === known) throw new Error('That gym is already on the list.');
+      }
+      d.close(); await reload();
+    });
+  } }, !g && h('label', null, 'Gym name', name),
+    h('fieldset', null, h('legend', null, 'Symbol (optional)'), h('div', { className: 'choices' }, pick('', 'None'), Object.entries(GYM_ICONS).map(([k, [text]]) => pick(k, gymIcon(k), text)))),
+    h('button', { className: 'primary' }, g ? 'Save' : 'Add gym'));
+  const d = dialog(g ? g.name : 'Add a gym', form);
+}
+async function addGym(name, icon = null) {
   name = name.trim();
   if (!name) throw new Error('Enter the gym name.');
   const same = gyms.find(g => g.name.trim().toLowerCase() === name.toLowerCase());
   if (same) return same.id;
-  const { data, error } = await db.from('gyms').insert({ name }).select().single();
+  const { data, error } = await db.from('gyms').insert({ name, icon }).select().single();
   if (error) throw error.code === '23505' ? new Error('That gym is already on the list. Close this and open it again to pick it.') : error;
   gyms.push(data); // so trying again after an error doesn't add it twice
   return data.id;
@@ -907,11 +936,11 @@ function titlesPart() {
 }
 function gymsPart() {
   return [
-    h('div', { className: 'month' }, h('h2', null, 'Gyms'), button('Add a gym', () => textForm('Add a gym', 'Gym name', '', 40, 'Add gym', addGym), 'primary')),
-    gyms.length ? h('div', { className: 'list' }, gyms.map(g => h('div', { className: 'person' }, h('strong', null, g.name),
-      g.created_by === me.id ? button('Delete', () => confirmBox(`Delete ${g.name}?`, 'Workouts logged there stay, but no longer show a gym.', 'Delete', async () => {
+    h('div', { className: 'month' }, h('h2', null, 'Gyms'), button('Add a gym', () => gymForm(), 'primary')),
+    gyms.length ? h('div', { className: 'list' }, gyms.map(g => h('div', { className: 'person' }, h('strong', null, gymName(g)),
+      g.created_by === me.id ? h('div', { className: 'row' }, button('Symbol', () => gymForm(g), 'quiet'), button('Delete', () => confirmBox(`Delete ${g.name}?`, 'Workouts logged there stay, but no longer show a gym.', 'Delete', async () => {
         must(await db.from('gyms').delete().eq('id', g.id)); await reload();
-      }), 'quiet') : h('span', { className: 'dim' }, `Added by ${nameOf(g.created_by)}`))))
+      }), 'quiet')) : h('span', { className: 'dim' }, `Added by ${nameOf(g.created_by)}`))))
       : h('p', { className: 'empty' }, 'No gyms yet. Add the ones you use and pick them when you log.')
   ];
 }
@@ -968,15 +997,15 @@ function analysisTab() {
     return (of(m, () => true) / span * 7).toFixed(1).replace('.0', '');
   };
   const together = new Set(rows.filter(w => w.together).map(w => w.workout_date)).size;
-  const start = m => m.id === owner ? STARTS.owner : STARTS.buddy;
-  const legend = starts => h('div', { className: 'legend' }, people.map((m, i) => h('span', { css: starts ? start(m)[0] : PEOPLE[i] }, nameOf(m.id))));
+  const look = m => m.id === owner ? PEOPLE.owner : PEOPLE.buddy;
+  const legend = () => h('div', { className: 'legend' }, people.map(m => h('span', { css: look(m)[0] }, nameOf(m.id))));
   const bars = (title, options, colours) => {
-    const list = options.map(([label, test]) => [label, people.map(m => of(m, test))]).filter(([, v]) => v.some(Boolean));
+    const list = options.map(([label, test, shown]) => [label, people.map(m => of(m, test)), shown]).filter(([, v]) => v.some(Boolean));
     const max = Math.max(1, ...list.flatMap(([, v]) => v));
-    return h('section', { className: 'panel' }, h('h2', null, title), list.length > 0 && legend(colours),
-      list.length ? h('div', { className: 'bars' }, list.map(([label, v]) => h('div', { className: 'set' }, h('span', null, label),
+    return h('section', { className: 'panel' }, h('h2', null, title), list.length > 0 && legend(),
+      list.length ? h('div', { className: 'bars' }, list.map(([label, v, shown]) => h('div', { className: 'set' }, h('span', null, shown || label),
         h('div', null, v.map((n, i) => h('div', { className: 'line', title: `${nameOf(people[i].id)}, ${label}: ${n}` },
-          h('i', { className: colours ? 'fade' : '', style: `--c:${colours ? colours[label] : PEOPLE[i]};--from:${start(people[i])[0]};--blend:${start(people[i])[1]}px;width:calc((100% - 34px) * ${n / max})` }), h('b', null, String(n))))))))
+          h('i', { className: colours ? 'fade' : n > 0 ? 'solid' : '', style: `--c:${colours ? colours[label] : look(people[i])[0]};--from:${look(people[i])[0]};--blend:${look(people[i])[1]}px;width:calc((100% - 34px) * ${n / max})` }), h('b', null, String(n))))))))
         : h('p', { className: 'dim' }, 'Nothing logged for this yet.'));
   };
   // Weeks start on Monday.
@@ -992,7 +1021,7 @@ function analysisTab() {
     h('section', { className: 'panel' }, h('h2', null, 'Workouts per week'), legend(),
       h('div', { className: 'weeks' }, weeks.map(w => h('div', { className: 'week' },
         h('div', { className: 'cols' }, w.n.map((n, i) => h('div', { title: `${nameOf(people[i].id)}, week of ${short(w.start)}: ${n}` },
-          n > 0 && h('b', null, String(n)), h('i', { style: `--c:${PEOPLE[i]};height:${n / top * 110}px` })))),
+          n > 0 && h('b', null, String(n)), h('i', { className: n > 0 ? 'solid' : '', style: `--c:${look(people[i])[0]};height:${n / top * 110}px` })))),
         h('small', null, short(w.start)))))),
     pills([[30, 'Last 30 days'], [90, 'Last 90 days'], [0, 'All time']], period, k => { period = k; }),
     h('div', { className: 'panels' },
@@ -1005,7 +1034,7 @@ function analysisTab() {
         people.length > 1 && h('p', { className: 'dim' }, `You trained together on ${days(together)}.`)),
       bars('Workout types', Object.keys(COLOURS).map(c => [c, w => w.category === c]), COLOURS),
       bars('Intensity', INTENSITY.map(x => [x, w => w.intensity === x])),
-      bars('Gyms', gyms.map(g => [g.name, w => w.gym_id === g.id])))
+      bars('Gyms', gyms.map(g => [g.name, w => w.gym_id === g.id, gymName(g)])))
   ];
 }
 

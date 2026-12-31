@@ -158,6 +158,13 @@ test('gyms are shared, unique, and only their maker can delete them', async () =
   assert.ifError((await A.from('gyms').delete().eq('id', g.data.id)).error);
   assert.equal((await B.from('workouts').select().eq('id', w.data.id).single()).data.gym_id, null);
 });
+test('gym symbols: only the person who added the gym can change it', async () => {
+  const g = (await A.from('gyms').insert({ name: 'Symbol gym', icon: 'house' }).select().single()).data; assert.equal(g.icon, 'house');
+  assert.ifError((await A.from('gyms').update({ icon: 'plane' }).eq('id', g.id)).error);
+  assert.equal((await B.from('gyms').update({ icon: null }).eq('id', g.id).select()).data.length, 0);
+  assert.ok((await A.from('gyms').update({ name: 'Renamed' }).eq('id', g.id)).error); assert.ok((await A.from('gyms').update({ icon: '<svg>' }).eq('id', g.id)).error);
+  await A.from('gyms').delete().eq('id', g.id);
+});
 test('songs only link to Spotify or SoundCloud', async () => {
   setDay(20); const w = (await log(A, 20)).data;
   const set = x => A.from('workouts').update({ song_url: null, song_title: null, song_artist: null, song_image: null, ...x }).eq('id', w.id);

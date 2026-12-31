@@ -491,4 +491,10 @@ create trigger check_title before update of title_id on public.profiles
 insert into public.titles (name, look, min_days) values ('Locked In', 'locked', 0), ('The Lion Sin of Pride', 'lion', 60);
 revoke execute on function private.check_title() from public, anon, authenticated;
 
+-- An optional symbol before a gym's name. The drawings are in app.js; unknown ones just don't show.
+alter table public.gyms add column icon text check (icon ~ '^[a-z]{1,20}$');
+grant insert (icon), update (icon) on public.gyms to authenticated;
+create policy "change own symbol" on public.gyms for update to authenticated
+  using (created_by = auth.uid() and private.is_approved()) with check (created_by = auth.uid());
+
 commit;

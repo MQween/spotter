@@ -230,8 +230,12 @@ img.badge { border: 1px solid #fff; object-fit: cover; }
 .showcase h2 { font-size: 28px; overflow-wrap: anywhere; }
 .showcase .face { width: 88px; height: 88px; font-size: 42px; }
 .showcase p { overflow-wrap: anywhere; }
+.gymname { padding: 0; }
+.gymicon svg { display: inline-block; width: 1.1em; height: 1.1em; margin-right: 6px; vertical-align: -.16em; }
+.choices .gymicon { display: contents; }
+.choices .gymicon svg { margin: 0; }
 .facts { display: flex; flex-wrap: wrap; gap: 6px; }
-.facts span { padding: 2px 10px; border-radius: 6px; background: var(--raised); font-size: 14px; overflow-wrap: anywhere; }
+.facts > span { padding: 2px 10px; border-radius: 6px; background: var(--raised); font-size: 14px; overflow-wrap: anywhere; }
 
 /* Form additions */
 .choices.three { grid-template-columns: repeat(3, 1fr); }
@@ -263,6 +267,7 @@ label.check input { width: 24px; height: 24px; margin: 0; flex: none; accent-col
 .set > div { display: grid; gap: 2px; border-left: 1px solid var(--line); }
 .line { display: flex; align-items: center; gap: 8px; height: 18px; }
 .line i { height: 14px; border-radius: 0 4px 4px 0; background: var(--c); }
+.solid { box-shadow: 0 0 0 1px var(--steel); } /* black needs an edge to show on the dark panel */
 /* Whose bar it is, then a quick blend into the workout type. The percentages keep the blend whole on short bars. */
 .line .fade { background: linear-gradient(90deg, var(--from) min(16px, 25%), var(--c) min(16px + var(--blend), 80%)); }
 .line b { font-size: 14px; font-weight: 500; }
