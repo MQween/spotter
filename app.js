@@ -407,11 +407,11 @@ function reviveNotice() {
     return s.state === 'broken' && s.next_revival
       ? h('section', { className: 'notice' }, h('p', null, `You've used your revival. The next one unlocks on ${short(s.next_revival)}.`)) : null;
   }
-  const late = shift(s.lost_day, 4) === board.today;
+  const third = shift(s.lost_day, 3), late = third >= board.earliest; // the missed day can still be logged
   return h('section', { className: 'notice' },
     h('h2', null, `Your ${s.lost_length}-day streak died`),
     h('p', null, `Do 100 push-ups by the end of ${dayName(s.revive_by).toLowerCase() === 'today' ? 'today' : pretty(s.revive_by)} and it comes back. Your buddy checks the proof.`),
-    late && h('p', { className: 'dim' }, 'Trained yesterday and forgot to log it? Log it now and the streak survives without push-ups.'),
+    late && h('p', { className: 'dim' }, `Trained ${dayName(third) === 'Yesterday' ? 'yesterday' : `on ${pretty(third).split(/[ ,]/)[0]}`} and forgot to log it? Log it ${dayName(third) === 'Yesterday' ? 'now' : 'by 2:30 am'} and the streak survives without push-ups.`),
     h('div', { className: 'row' }, button('Send push-up proof', reviveForm, 'primary')));
 }
 function reviveForm() {
@@ -623,7 +623,8 @@ async function addGym(name) {
 function workoutForm(w) {
   const radio = (name, value, text, on, cls, css) => h('label', null,
     h('input', { type: 'radio', name, value, required: true, checked: on }), h('span', { className: cls || '', css }, text));
-  const yesterday = shift(board.today, -1);
+  // Today, yesterday and, until 2:30 am, the day before. The database has the final say.
+  const open = [0, -1, -2].map(n => shift(board.today, n)).filter(d => d >= board.earliest);
   const other = board.members.find(m => m.id !== me.id);
   // Starts on the gym you used last.
   const gym = w ? w.gym_id : workouts.find(x => x.user_id === me.id)?.gym_id;
@@ -665,7 +666,7 @@ function workoutForm(w) {
     }
   },
     !w && h('fieldset', null, h('legend', null, 'When'), h('div', { className: 'choices' },
-      radio('date', board.today, `Today, ${short(board.today)}`, true), radio('date', yesterday, `Yesterday, ${short(yesterday)}`))),
+      open.map((d, i) => radio('date', d, `${i < 2 ? dayName(d) : pretty(d).split(/[ ,]/)[0]}, ${short(d)}`, i === 0)))),
     h('label', null, 'Title', h('input', { id: 'title', name: 'title', required: true, maxLength: 80, value: w?.title || '', placeholder: 'Heavy push day' })),
     h('fieldset', null, h('legend', null, 'Category'), h('div', { className: 'choices' },
       Object.entries(COLOURS).map(([c, css]) => radio('category', c, c, w?.category === c, 'cat', css)))),

@@ -7,6 +7,7 @@ const URL_ = 'http://127.0.0.1:54321', KEY = process.env.SUPABASE_KEY;
 const DB = 'postgresql://postgres:postgres@127.0.0.1:54322/postgres';
 const sql = q => execFileSync('psql', [DB, '-v', 'ON_ERROR_STOP=1', '-qAtc', q]).toString().trim();
 const setDay = n => sql(`create or replace function private.today() returns date language sql stable set search_path='' as $$ select date '2026-03-01' + ${n - 1} $$`);
+const setLate = on => sql(`create or replace function private.is_late_night() returns boolean language sql stable set search_path='' as $$ select ${on} $$`);
 const day = n => new Date(Date.UTC(2026, 2, n)).toISOString().slice(0, 10);
 const client = () => createClient(URL_, KEY, { auth: { persistSession: false } });
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
@@ -21,8 +22,8 @@ const upload = async c => { const p = `${c.id}/${Math.random()}.png`; const r = 
 const wipeLogs = () => sql('delete from public.workouts; delete from public.revivals');
 let A, B, C;
 
-test.before(async () => { sql('delete from auth.users'); setDay(1); A = await join('ana'); B = await join('ben'); C = await join('cat'); });
-test.after(() => sql(`create or replace function private.today() returns date language sql stable set search_path='' as $$ select (now() at time zone 'Europe/London')::date $$`));
+test.before(async () => { sql('delete from auth.users'); setDay(1); setLate(false); A = await join('ana'); B = await join('ben'); C = await join('cat'); });
+test.after(() => sql(`create or replace function private.is_late_night() returns boolean language sql stable set search_path='' as $$ select (now() at time zone 'Europe/London')::time <= time '02:30' $$; create or replace function private.today() returns date language sql stable set search_path='' as $$ select (now() at time zone 'Europe/London')::date $$`));
 
 test('pending accounts and signed-out visitors see nothing', async () => {
   assert.ifError((await log(A, 1)).error);
@@ -56,8 +57,26 @@ test('only today and yesterday; date cannot be edited', async () => {
   assert.ok((await log(A, 10, { category: 'Yoga' })).error);
   assert.ok((await log(A, 10, { photos: [`${B.id}/x.png`] })).error);
 });
+test('the day before yesterday is open only until 2:30 am', async () => {
+  setDay(10); setLate(true);
+  assert.equal((await A.rpc('get_board')).data.earliest, day(8));
+  assert.ifError((await log(A, 8)).error);
+  assert.ok((await log(A, 7)).error); assert.ok((await log(A, 11)).error);
+  setLate(false);
+  assert.equal((await A.rpc('get_board')).data.earliest, day(9));
+  assert.match((await log(A, 8)).error.message, /2:30/);
+  const at = t => sql(`select (timestamptz '${t}' at time zone 'Europe/London')::time <= time '02:30'`);
+  assert.deepEqual(['2026-01-05 02:30Z', '2026-01-05 02:31Z', '2026-07-05 01:30Z', '2026-07-05 01:31Z', '2026-07-04 22:59Z', '2026-07-04 23:00Z'].map(at), ['t', 'f', 't', 'f', 'f', 't'], 'UK time, winter and summer');
+});
+test('a late-night log can still save a streak', async () => {
+  wipeLogs(); setDay(1); await log(A, 1); setDay(6); setLate(true);
+  assert.equal((await streak(A)).state, 'broken');
+  assert.ifError((await log(A, 4)).error);
+  const s = await streak(A); assert.equal(s.state, 'alive'); assert.equal(s.current, 5); assert.equal(s.can_revive, false);
+  setLate(false);
+});
 test("you cannot change each other's workouts, and can react only to theirs", async () => {
-  const w = (await log(A, 10)).data;
+  setDay(10); const w = (await log(A, 10)).data;
   assert.equal((await B.from('workouts').delete().eq('id', w.id).select()).data.length, 0);
   assert.equal((await B.from('workouts').update({ title: 'hacked' }).eq('id', w.id).select()).data.length, 0);
   const { p } = await upload(B);
