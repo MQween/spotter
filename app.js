@@ -595,6 +595,59 @@ function details(w) {
   return parts.length > 0 && h('div', { className: 'facts' }, parts.map(x => h('span', null, x)));
 }
 
+
+// ---------- Songs ----------
+
+const SONG_PAGE = /^https:\/\/(open\.spotify\.com|((www|m|on)\.)?soundcloud\.com)\/\S+$/;
+const SONG_COVER = /^https:\/\/([a-z0-9-]+\.)*(spotifycdn\.com|scdn\.co|sndcdn\.com)\/\S+$/;
+const NO_SONG = { song_url: null, song_title: null, song_image: null };
+// Both services look a link up for free, without an account. Accepts the whole text their share buttons copy.
+async function findSong(text) {
+  if (!text) return NO_SONG;
+  let link;
+  try { link = new URL(text.match(/https?:\/\/\S+/)?.[0] || `https://${text}`); } catch { throw new Error("That isn't a link."); }
+  if (link.hostname === 'spotify.link') throw new Error("Spotify's short links can't be read. Open it, then copy the link from there.");
+  const url = `https://${link.hostname}${link.pathname}`; // drops the tracking on the end
+  if (!SONG_PAGE.test(url)) throw new Error('Paste a song link from Spotify or SoundCloud.');
+  const from = link.hostname === 'open.spotify.com' ? 'https://open.spotify.com' : 'https://soundcloud.com';
+  let info;
+  try {
+    const res = await fetch(`${from}/oembed?format=json&url=${encodeURIComponent(url)}`, { signal: AbortSignal.timeout(10000), referrerPolicy: 'no-referrer' });
+    if (res.ok) info = await res.json();
+  } catch { /* same message below */ }
+  const title = info?.title?.trim();
+  if (!title) throw new Error("Couldn't find that song. Check the link, or clear it to save without one.");
+  return { song_url: url, song_title: [...title].slice(0, 200).join(''), song_image: SONG_COVER.test(info.thumbnail_url) ? info.thumbnail_url : null };
+}
+const NOTE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l11-2v13M9 18a3 3 0 1 1-3-3h3M20 16a3 3 0 1 1-3-3h3" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
+function song(s) {
+  if (!s.song_url || !SONG_PAGE.test(s.song_url)) return null;
+  const blank = () => h('span', { className: 'cover', innerHTML: NOTE_ICON });
+  const cover = s.song_image ? h('img', { className: 'cover', src: s.song_image, alt: '', loading: 'lazy', referrerPolicy: 'no-referrer', onerror: () => cover.replaceWith(blank()) }) : blank();
+  return h('a', { className: 'song', href: s.song_url, target: '_blank', rel: 'noopener noreferrer' }, cover,
+    h('span', null, h('strong', null, s.song_title), h('span', { className: 'dim' }, s.song_url.includes('spotify') ? 'Spotify' : 'SoundCloud')));
+}
+// The link box with its preview. ready() gives the columns to save, once the lookup is done.
+function songField(w) {
+  const kept = w?.song_url ? { song_url: w.song_url, song_title: w.song_title, song_image: w.song_image } : NO_SONG;
+  const input = h('input', { id: 'song', type: 'text', inputMode: 'url', autocomplete: 'off', placeholder: 'Paste a Spotify or SoundCloud link', value: kept.song_url || '' });
+  const preview = h('div', { className: 'preview', ariaLive: 'polite' });
+  let job = { text: input.value, done: Promise.resolve(kept) };
+  const show = (...x) => preview.replaceChildren(...x.filter(Boolean));
+  const ready = () => {
+    const text = input.value.trim();
+    if (job.text !== text || job.failed) {
+      const mine = job = { text, done: findSong(text) };
+      if (text) show(h('p', { className: 'dim' }, 'Finding the song…')); else show();
+      mine.done.then(s => { if (job === mine) show(song(s)); }, e => { mine.failed = true; if (job === mine) show(h('p', { className: 'dim' }, e.message)); });
+    }
+    return job.done;
+  };
+  let wait;
+  input.addEventListener('input', () => { clearTimeout(wait); wait = setTimeout(ready, 400); });
+  show(song(kept));
+  return { ready, el: h('div', { className: 'songfield' }, h('label', null, 'Song (optional)', input), preview) };
+}
 function card(w) {
   const mine = w.user_id === me.id;
   const seen = new Map();
@@ -619,7 +672,7 @@ function card(w) {
     h('div', { className: 'body' },
       h('div', { className: 'row' }, h('span', { className: 'tag', css: COLOURS[w.category] }, w.category),
         face(w.user_id, board.members.find(m => m.id === w.user_id)?.name), h('span', { className: 'dim' }, nameOf(w.user_id) + (w.photos.length > 1 ? `, ${w.photos.length} photos` : ''))),
-      h('h3', null, w.title), details(w), w.note && h('p', { className: 'note' }, w.note),
+      h('h3', null, w.title), details(w), song(w), w.note && h('p', { className: 'note' }, w.note),
       h('div', { className: 'row' }, !onPhoto && chips, !mine && button('React', () => reactBox(w))),
       mine && h('div', { className: 'row' }, button('Edit', () => workoutForm(w), 'quiet'), button('Delete', () => confirmBox('Delete workout?',
         'It disappears for both of you, along with its photos and reactions. If it was your only workout that day, your streak may change.', 'Delete', async () => {
@@ -662,6 +715,7 @@ function workoutForm(w) {
     input.addEventListener('clear', () => { on = false; });
     return h('label', null, input, h('span', null, x));
   };
+  const music = songField(w);
   const files = h('input', { id: 'photos', type: 'file', accept: 'image/*', multiple: true });
   const form = h('form', {
     onsubmit: e => {
@@ -671,6 +725,7 @@ function workoutForm(w) {
         const row = { title: f.get('title').trim(), category: f.get('category'), note: f.get('note').trim() || null,
           intensity: f.get('intensity'), together: f.has('together') };
         if (!row.title) throw new Error('Give it a title.');
+        Object.assign(row, await music.ready());
         row.gym_id = gymList.value === 'new' ? await addGym(newGym.value) : gymList.value || null;
         if (w) must(await db.from('workouts').update(row).eq('id', w.id));
         else {
@@ -696,6 +751,7 @@ function workoutForm(w) {
     (other || w?.together) && h('label', { className: 'check' }, h('input', { id: 'together', name: 'together', type: 'checkbox', checked: w?.together }),
       h('span', null, `Trained together${other ? ` with ${other.name}` : ''}`)),
     !w && h('label', null, 'Photos (up to 4)', files),
+    music.el,
     h('label', null, 'Note (optional)', h('textarea', { id: 'note', name: 'note', maxLength: 500, value: w?.note || '' })),
     h('button', { className: 'primary' }, w ? 'Save changes' : 'Log workout'));
   const d = dialog(w ? 'Edit workout' : 'Log workout', form);

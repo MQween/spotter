@@ -140,6 +140,18 @@ test('gyms are shared, unique, and only their maker can delete them', async () =
   assert.ifError((await A.from('gyms').delete().eq('id', g.data.id)).error);
   assert.equal((await B.from('workouts').select().eq('id', w.data.id).single()).data.gym_id, null);
 });
+test('songs only link to Spotify or SoundCloud', async () => {
+  setDay(20); const w = (await log(A, 20)).data;
+  const set = x => A.from('workouts').update({ song_url: null, song_title: null, song_image: null, ...x }).eq('id', w.id);
+  const cover = 'https://image-cdn-ak.spotifycdn.com/image/ab', url = 'https://open.spotify.com/track/abc';
+  assert.ifError((await set({ song_url: url, song_title: 'Song', song_image: cover })).error);
+  for (const ok of ['https://soundcloud.com/a/b', 'https://on.soundcloud.com/x', 'https://m.soundcloud.com/a/b']) assert.ifError((await set({ song_url: ok, song_title: 'Song' })).error);
+  for (const bad of ['javascript:alert(1)//https://open.spotify.com/', 'http://soundcloud.com/a', 'https://open.spotify.com.evil.com/x', 'https://evilsoundcloud.com/x', 'https://evil.com/https://soundcloud.com/x', 'https://open.spotify.com/a\njavascript:x'])
+    assert.ok((await set({ song_url: bad, song_title: 'Song' })).error, bad);
+  assert.ok((await set({ song_url: url, song_title: 'Song', song_image: 'https://evil.com/spotifycdn.com/x' })).error);
+  assert.ok((await set({ song_url: url })).error, 'needs a title'); assert.ok((await set({ song_image: cover })).error, 'needs a song');
+  assert.ifError((await set({})).error);
+});
 test('a streak badge needs the other person', async () => {
   const { p } = await upload(A);
   assert.ok((await B.from('badges').insert({ image_path: p })).error, "someone else's file");
