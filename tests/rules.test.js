@@ -105,7 +105,7 @@ test('streak: yes no no no dies; late log for yesterday saves it', async () => {
   let s = await streak(A); assert.equal(s.state, 'broken'); assert.equal(s.current, 0); assert.equal(s.can_revive, true); assert.equal(s.lost_length, 3);
   await log(A, 4); s = await streak(A); assert.equal(s.current, 4); assert.equal(s.can_revive, false);
 });
-test('revival: 48h window, buddy review, once per 30 days', async () => {
+test('revival: 48h window, buddy review, one before 5 days and one after', async () => {
   wipeLogs(); setDay(1); await log(A, 1);
   setDay(4); const { p } = await upload(A); assert.ok((await A.rpc('submit_revival', { proof: p })).error, 'not dead yet');
   setDay(7); assert.ok((await A.rpc('submit_revival', { proof: p })).error, 'too late');
@@ -118,7 +118,25 @@ test('revival: 48h window, buddy review, once per 30 days', async () => {
   assert.equal((await streak(A)).current, 1);
   assert.ifError((await B.rpc('review_revival', { target: r.id, approve: true })).error);
   let s = await streak(A); assert.equal(s.current, 4); assert.equal(s.state, 'done');
-  setDay(10); s = await streak(A); assert.equal(s.state, 'broken'); assert.equal(s.can_revive, false); assert.equal(s.next_revival, day(36));
+  // that was the recovery before 5 days; the same streak gets one more now it is past 5
+  const again = async n => { setDay(n); const { p } = await upload(A); return A.rpc('submit_revival', { proof: p }); };
+  const approve = async () => B.rpc('review_revival', { target: (await B.from('revivals').select().eq('status', 'pending')).data[0].id, approve: true });
+  setDay(10); s = await streak(A); assert.equal(s.lost_length, 6); assert.equal(s.can_revive, true); assert.equal(s.recovery_used, false);
+  assert.ifError((await again(10)).error); assert.ifError((await approve()).error);
+  assert.equal((await streak(A)).current, 7);
+  setDay(14); s = await streak(A); assert.equal(s.can_revive, false); assert.equal(s.recovery_used, true); assert.equal(s.lost_length, 9);
+  assert.match((await again(14)).error.message, /once after/);
+  // a new streak starts with its recoveries back
+  await log(A, 14); s = await streak(A); assert.equal(s.current, 1); assert.equal(s.best, 9);
+  setDay(18); s = await streak(A); assert.equal(s.can_revive, true); assert.equal(s.lost_length, 3);
+});
+test('a streak that dies past 5 days gets one recovery, not two', async () => {
+  wipeLogs(); for (const d of [1, 2, 3]) { setDay(d); await log(A, d); }
+  setDay(7); assert.equal((await streak(A)).lost_length, 5); const { p } = await upload(A);
+  assert.ifError((await A.rpc('submit_revival', { proof: p })).error);
+  assert.ifError((await B.rpc('review_revival', { target: (await B.from('revivals').select()).data[0].id, approve: true })).error);
+  assert.equal((await streak(A)).current, 6);
+  setDay(11); const s = await streak(A); assert.equal(s.recovery_used, true); assert.equal(s.can_revive, false);
 });
 test('rejected proof can be retried inside the window', async () => {
   wipeLogs(); setDay(1); await log(A, 1); setDay(5); const { p } = await upload(A);
@@ -164,6 +182,15 @@ test('a streak badge needs the other person', async () => {
   assert.ifError((await B.rpc('review_badge', { target: b.id, approve: true })).error);
   assert.ok((await B.rpc('review_badge', { target: b.id, approve: false })).error, 'already decided');
   assert.equal((await A.from('badges').delete().eq('id', b.id).select()).data.length, 0, 'approved ones stay');
+});
+test('titles: pick your own from a list nobody can edit in the app', async () => {
+  const id = sql("delete from public.titles; insert into public.titles (name) values ('Tester') returning id").split('\n')[0];
+  assert.equal((await B.from('titles').select()).data.length, 1); assert.equal((await C.from('titles').select()).data.length, 0, 'not a member');
+  assert.ok((await A.from('titles').insert({ name: 'King' })).error); assert.ok((await A.from('titles').update({ name: 'King' }).eq('id', id)).error); assert.ok((await A.from('titles').delete().eq('id', id)).error);
+  assert.ifError((await A.from('profiles').update({ title_id: id }).eq('id', A.id)).error);
+  await B.from('profiles').update({ title_id: null }).eq('id', A.id);
+  assert.equal((await B.from('profiles').select().eq('id', A.id).single()).data.title_id, id, "someone else's title");
+  sql('delete from public.titles'); assert.equal((await A.from('profiles').select().eq('id', A.id).single()).data.title_id, null);
 });
 test('you can change your own name and picture, and nothing else', async () => {
   const { p } = await upload(B);

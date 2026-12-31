@@ -286,3 +286,11 @@ td { font-weight: 600; font-variant-numeric: tabular-nums; }
 .song strong { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; font-weight: 600; }
 .songfield { display: grid; gap: 8px; min-width: 0; }
 .preview:empty { display: none; }
+
+.title { font-weight: 600; font-size: 15px; overflow-wrap: anywhere; }
+.title.dead { color: #ff4d50; animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .title.dead { animation: none; } }
+.filters { margin-bottom: 12px; }
+.filters .off { color: var(--dim); background: none; box-shadow: inset 0 0 0 1px var(--line); }
+@media (max-width: 700px) { .pills { flex-wrap: wrap; overflow: visible; } }

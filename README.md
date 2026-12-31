@@ -6,10 +6,10 @@ Built with plain HTML, CSS and JavaScript on top of Supabase (Postgres, Auth, St
 
 ## Rules
 
-- Workouts can be logged for today or yesterday, in UK time. Until 2:30 am the day before yesterday is open too, with a countdown for the last 30 minutes.
-- A workout can have one song. Paste a Spotify or SoundCloud link and the app fetches the title, artist and cover. Spotify artists come from the Edge Function in `supabase/functions/song-artist`; without it they are left blank. Deploy it with `supabase functions deploy song-artist --no-verify-jwt` (it checks membership itself). The date can't be edited later.
+- Workouts can be logged for today or yesterday, in UK time. Until 2:30 am the day before yesterday is open too, with a countdown for the last 30 minutes. The date can't be edited later.
+- A workout can have one song. Paste a Spotify or SoundCloud link and the app fetches the title, artist and cover. Spotify artists come from the Edge Function in `supabase/functions/song-artist`; without it they are left blank. Deploy it with `supabase functions deploy song-artist --no-verify-jwt` (it checks membership itself).
 - A day without a workout is a rest day. Two in a row are fine and count towards the streak. A third kills it.
-- A dead streak can be revived with 100 push-ups on either of the next two days, once every 30 days. The other person approves the proof. The missed day that killed the streak isn't counted.
+- A dead streak can be revived with 100 push-ups on either of the next two days. Each streak gets one recovery before it reaches 5 days and one after. The other person approves the proof. The missed day that killed the streak isn't counted.
 - The first account created is the owner. Everyone else sees nothing until the owner approves them. The group is capped at two people (`private.max_members()` in `supabase/setup.sql`).
 
 - The streak badge is shared. One person uploads it and the other approves it. Until then, both streaks show a flame.
@@ -27,6 +27,14 @@ These rules live in the database, so changing the page's code in a browser can't
 6. Open the site and create **your** account before sharing the link, because the first account is the owner.
 
 To install it on a phone, open the site and choose **Add to Home Screen**.
+
+## Titles
+
+Everyone picks their own from **Settings > Titles**. The list itself can only be changed in the SQL Editor:
+
+```sql
+insert into public.titles (name) values ('First title'), ('Second title');
+```
 
 ## Forgotten password
 

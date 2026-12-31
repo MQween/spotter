@@ -31,6 +31,7 @@ const cfg = window.SPOTTER || {};
 const db = cfg.url && cfg.key ? supabase.createClient(cfg.url, cfg.key) : null;
 let me = null, board = null, workouts = [], stickers = [], revivals = [], accounts = [], limit = PAGE, hasMore = false;
 let tab = 'workouts', month = '', picked = '', monthWorkouts = [], monthRevivals = [];
+let titles = [], worn = new Map(), hidden = new Set(); // worn: who has which title, hidden: people hidden in the calendar
 let gyms = [], badges = [], faces = new Map(), history = [], section = 'reactions', period = 30;
 const urls = new Map(); // storage path -> { url, until }
 
@@ -209,7 +210,7 @@ async function load() {
   if (!profile) { await db.auth.signOut(); return; }
   me = { ...me, ...profile };
   if (me.status !== 'approved') return renderWaiting();
-  const [b, w, s, r, a, g, bd, pr] = await Promise.all([
+  const [b, w, s, r, a, g, bd, pr, tt] = await Promise.all([
     db.rpc('get_board'),
     db.from('workouts').select(WORKOUT)
       .order('workout_date', { ascending: false }).order('created_at', { ascending: false }).limit(limit + 1),
@@ -218,11 +219,13 @@ async function load() {
     me.is_owner ? db.rpc('list_accounts') : { data: [] },
     db.from('gyms').select().order('name'),
     db.from('badges').select().neq('status', 'rejected').order('created_at', { ascending: false }),
-    db.from('profiles').select('id, avatar_path').eq('status', 'approved')
+    db.from('profiles').select('id, avatar_path, title_id').eq('status', 'approved'),
+    db.from('titles').select().order('name')
   ]);
   board = must(b); closesAt = board.closes_in == null ? 0 : Date.now() + board.closes_in * 1000; workouts = must(w); stickers = must(s); revivals = must(r); accounts = must(a);
   gyms = must(g); badges = must(bd);
   faces = new Map(must(pr).map(x => [x.id, x.avatar_path]));
+  titles = must(tt); worn = new Map(pr.data.map(x => [x.id, x.title_id]));
   hasMore = workouts.length > limit;
   workouts = workouts.slice(0, limit);
   month ||= board.today.slice(0, 7);
@@ -406,12 +409,18 @@ function badgeNotice() {
     h('p', null, 'It shows next to both of your streaks if you approve it.'),
     h('div', { className: 'row' }, button('Approve', review(true), 'primary'), button('Reject', review(false))));
 }
+// A dead streak replaces your title until you train again.
+function title(m) {
+  if (m.streak.state === 'broken') return h('p', { className: 'title dead' }, 'Skippa Sir!');
+  const t = titles.find(x => x.id === worn.get(m.id));
+  return t && h('p', { className: 'title' }, t.name);
+}
 function streakPanel(m) {
   const s = m.streak;
   return h('section', { className: 'streak' },
     h('div', { className: 'top' },
       face(m.id, m.name),
-      h('div', { className: 'who' }, h('h2', null, m.id === me.id ? `${m.name} (you)` : m.name), h('p', { className: 'dim' }, streakText(m))),
+      h('div', { className: 'who' }, h('h2', null, m.id === me.id ? `${m.name} (you)` : m.name), title(m), h('p', { className: 'dim' }, streakText(m))),
       badge(), h('div', { className: 'count' }, String(s.current), h('small', null, `best ${s.best}`))),
     h('div', { className: 'bar', role: 'img', ariaLabel: `Last 14 days: ${m.days.filter(d => d.category).length} workout days` },
       m.days.map(d => h('div', {
@@ -423,16 +432,17 @@ function streakPanel(m) {
 function reviveNotice() {
   const s = board.members.find(m => m.id === me.id).streak;
   if (s.pending) return h('section', { className: 'notice' }, h('h2', null, 'Push-ups sent'), h('p', null, 'Your buddy has to approve them before the streak comes back.'));
-  if (!s.can_revive) {
-    return s.state === 'broken' && s.next_revival
-      ? h('section', { className: 'notice' }, h('p', null, `You've used your revival. The next one unlocks on ${short(s.next_revival)}.`)) : null;
-  }
+  if (!s.can_revive && !s.recovery_used) return null;
   const third = shift(s.lost_day, 3), late = third >= board.earliest; // the missed day can still be logged
+  const early = s.lost_length < 5;
+  if (s.recovery_used && s.state !== 'broken') return null; // already on to a new streak
   return h('section', { className: 'notice' },
     h('h2', null, `Your ${s.lost_length}-day streak died`),
-    h('p', null, `Do 100 push-ups by the end of ${dayName(s.revive_by).toLowerCase() === 'today' ? 'today' : pretty(s.revive_by)} and it comes back. Your buddy checks the proof.`),
+    s.recovery_used && h('p', null, 'It has already used its recovery, so it stays dead. Your next workout starts a new one.'),
+    s.can_revive && h('p', null, `Do 100 push-ups by the end of ${dayName(s.revive_by).toLowerCase() === 'today' ? 'today' : pretty(s.revive_by)} and it comes back. Your buddy checks the proof.`),
     late && h('p', { className: 'dim' }, `Trained ${dayName(third) === 'Yesterday' ? 'yesterday' : `on ${weekday(third)}`} and forgot to log it? Log it ${dayName(third) === 'Yesterday' ? 'now' : 'by 2:30 am'} and the streak survives without push-ups.`),
-    h('div', { className: 'row' }, button('Send push-up proof', reviveForm, 'primary')));
+    s.can_revive && h('p', { className: 'dim' }, early ? 'A streak gets one recovery before it reaches 5 days, and one after.' : 'This is the only recovery a streak gets once it has reached 5 days.'),
+    s.can_revive && h('div', { className: 'row' }, button('Send push-up proof', reviveForm, 'primary')));
 }
 function reviveForm() {
   const file = h('input', { id: 'proof', type: 'file', accept: 'image/*,video/*', required: true });
@@ -527,6 +537,7 @@ function calendarTab() {
     const date = `${month}-${String(n).padStart(2, '0')}`, said = [];
     // On shared days you are always the bottom-left half and your buddy the top-right.
     const tiles = board.members.slice(0, 2).map((m, i) => {
+      if (hidden.has(m.id)) return null;
       const all = monthWorkouts.filter(x => x.user_id === m.id && x.workout_date === date);
       const w = all.find(x => x.photos.length) || all[0];
       if (!w && !monthRevivals.some(r => r.user_id === m.id && r.revive_date === date)) return null;
@@ -548,16 +559,20 @@ function calendarTab() {
       onclick: () => { picked = date; renderMain(); }
     }, tiles, h('b', null, String(n)));
   };
-  const list = monthWorkouts.filter(w => w.workout_date === picked);
-  const push = monthRevivals.filter(r => r.revive_date === picked);
+  const list = monthWorkouts.filter(w => w.workout_date === picked && !hidden.has(w.user_id));
+  const push = monthRevivals.filter(r => r.revive_date === picked && !hidden.has(r.user_id));
   const next = button('Next', move(1));
   next.disabled = month >= board.today.slice(0, 7);
   return [
     h('div', { className: 'month' }, button('Previous', move(-1)),
       h('h2', null, first.toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' })), next),
+    board.members.length > 1 && h('div', { className: 'row filters' }, board.members.map(m => button(`${hidden.has(m.id) ? 'Show' : 'Hide'} ${m.name}`, () => {
+      if (!hidden.delete(m.id)) hidden.add(m.id);
+      renderMain();
+    }, hidden.has(m.id) ? 'off' : ''))),
     h('div', { className: 'cal' }, ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => h('small', null, d)),
       Array.from({ length: blanks }, () => h('span')), Array.from({ length: total }, (_, i) => cell(i + 1))),
-    board.members.length > 1 && h('p', { className: 'dim small' }, `When you both train, you are bottom left and ${board.members[1].name} is top right.`),
+    board.members.length > 1 && !hidden.size && h('p', { className: 'dim small' }, `When you both train, you are bottom left and ${board.members[1].name} is top right.`),
     h('div', { className: 'key' }, Object.entries(COLOURS).map(([c, css]) => h('span', { className: 'tag', css }, c))),
     h('h2', { className: 'day' }, dayName(picked)),
     ...push.map(r => h('p', { className: 'dim' }, `${nameOf(r.user_id)} revived a streak with 100 push-ups.`)),
@@ -822,7 +837,7 @@ const stickerForm = w => pictureForm({
 
 // ---------- Settings ----------
 
-const SECTIONS = { reactions: ['Reactions', reactionsPart], badge: ['Badge', badgePart], gyms: ['Gyms', gymsPart], account: ['Account', accountPart] };
+const SECTIONS = { reactions: ['Reactions', reactionsPart], badge: ['Badge', badgePart], titles: ['Titles', titlesPart], gyms: ['Gyms', gymsPart], account: ['Account', accountPart] };
 function settingsTab() {
   return [pills(Object.entries(SECTIONS).map(([k, [label]]) => [k, label]), section, k => { section = k; }), ...SECTIONS[section][1]()].filter(Boolean);
 }
@@ -855,6 +870,19 @@ function textForm(title, label, value, max, action, save) {
     });
   } }, h('label', null, label, input), h('button', { className: 'primary' }, action));
   const d = dialog(title, form);
+}
+function titlesPart() {
+  const mine = worn.get(me.id) || null;
+  const pick = id => async () => { must(await db.from('profiles').update({ title_id: id }).eq('id', me.id)); toast(id ? 'Title on.' : 'Title off.'); await reload(); };
+  const wearer = t => board.members.filter(m => worn.get(m.id) === t.id).map(m => nameOf(m.id)).join(' and ');
+  return [
+    h('h2', null, 'Titles'),
+    h('p', { className: 'dim' }, 'Your title shows under your name. If your streak dies it turns into Skippa Sir! until you train again.'),
+    titles.length ? h('div', { className: 'list' }, titles.map(t => h('div', { className: 'person' },
+      h('div', null, h('strong', null, t.name), wearer(t) && h('p', { className: 'dim' }, `Worn by ${wearer(t).replace(/^You/, 'you')}`)),
+      t.id === mine ? button('Take off', pick(null), 'quiet') : button('Wear', pick(t.id)))))
+      : h('p', { className: 'empty' }, 'No titles yet.')
+  ];
 }
 function gymsPart() {
   return [
@@ -997,7 +1025,7 @@ if (!db) {
   db.auth.onAuthStateChange((event, session) => setTimeout(() => {
     if (!session) {
       if (me || event === 'INITIAL_SESSION') {
-        me = null; urls.clear(); limit = PAGE; tab = 'workouts'; section = 'reactions'; month = picked = '';
+        me = null; urls.clear(); limit = PAGE; tab = 'workouts'; section = 'reactions'; month = picked = ''; hidden.clear();
         document.querySelectorAll('dialog').forEach(d => d.close());
         resetting = false;
         renderGate();
