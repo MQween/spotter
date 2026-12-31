@@ -249,7 +249,7 @@ label.check input { width: 24px; height: 24px; margin: 0; flex: none; accent-col
 .panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 12px; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 14px; }
 .legend span { display: inline-flex; align-items: center; gap: 7px; }
-.legend span::before { content: ''; width: 12px; height: 12px; border-radius: 3px; background: var(--c); }
+.legend span::before { content: ''; width: 12px; height: 12px; border-radius: 3px; background: var(--c); box-shadow: 0 0 0 1px var(--line); }
 .weeks { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; }
 .week { display: grid; gap: 6px; text-align: center; }
 .cols { display: flex; justify-content: center; align-items: flex-end; gap: 2px; height: 134px; border-bottom: 1px solid var(--line); }
@@ -264,7 +264,7 @@ label.check input { width: 24px; height: 24px; margin: 0; flex: none; accent-col
 .line { display: flex; align-items: center; gap: 8px; height: 18px; }
 .line i { height: 14px; border-radius: 0 4px 4px 0; background: var(--c); }
 /* Whose bar it is, then a quick blend into the workout type. The percentages keep the blend whole on short bars. */
-.line .fade { background: linear-gradient(90deg, var(--from) min(16px, 25%), var(--c) min(46px, 80%)); }
+.line .fade { background: linear-gradient(90deg, var(--from) min(16px, 25%), var(--c) min(16px + var(--blend), 80%)); }
 .line b { font-size: 14px; font-weight: 500; }
 table { width: 100%; border-collapse: collapse; }
 th, td { padding: 9px 0 9px 10px; text-align: right; border-top: 1px solid var(--line); overflow-wrap: anywhere; }

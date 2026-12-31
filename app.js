@@ -21,7 +21,7 @@ const COLOURS = {
 };
 const INTENSITY = ['Chilling!!', 'Maintenance', 'Light Weight Baby'];
 const PEOPLE = ['#3987e5', '#d95926']; // chart colours for you and your buddy, checked for colour blindness
-const GREYS = { owner: '#565b61', buddy: '#b4b8bc' }; // workout type bars start in these: the owner's is the dark one, on both phones
+const STARTS = { owner: ['#000', 54], buddy: ['#b4b8bc', 36] }; // how workout type bars start, and how many pixels they blend over. The same on both phones
 const MAX_UPLOAD = 50 * 1024 * 1024;
 const PAGE = 20;
 
@@ -968,15 +968,15 @@ function analysisTab() {
     return (of(m, () => true) / span * 7).toFixed(1).replace('.0', '');
   };
   const together = new Set(rows.filter(w => w.together).map(w => w.workout_date)).size;
-  const grey = m => m.id === owner ? GREYS.owner : GREYS.buddy;
-  const legend = greys => h('div', { className: 'legend' }, people.map((m, i) => h('span', { css: greys ? grey(m) : PEOPLE[i] }, nameOf(m.id))));
+  const start = m => m.id === owner ? STARTS.owner : STARTS.buddy;
+  const legend = starts => h('div', { className: 'legend' }, people.map((m, i) => h('span', { css: starts ? start(m)[0] : PEOPLE[i] }, nameOf(m.id))));
   const bars = (title, options, colours) => {
     const list = options.map(([label, test]) => [label, people.map(m => of(m, test))]).filter(([, v]) => v.some(Boolean));
     const max = Math.max(1, ...list.flatMap(([, v]) => v));
     return h('section', { className: 'panel' }, h('h2', null, title), list.length > 0 && legend(colours),
       list.length ? h('div', { className: 'bars' }, list.map(([label, v]) => h('div', { className: 'set' }, h('span', null, label),
         h('div', null, v.map((n, i) => h('div', { className: 'line', title: `${nameOf(people[i].id)}, ${label}: ${n}` },
-          h('i', { className: colours ? 'fade' : '', style: `--c:${colours ? colours[label] : PEOPLE[i]};--from:${grey(people[i])};width:calc((100% - 34px) * ${n / max})` }), h('b', null, String(n))))))))
+          h('i', { className: colours ? 'fade' : '', style: `--c:${colours ? colours[label] : PEOPLE[i]};--from:${start(people[i])[0]};--blend:${start(people[i])[1]}px;width:calc((100% - 34px) * ${n / max})` }), h('b', null, String(n))))))))
         : h('p', { className: 'dim' }, 'Nothing logged for this yet.'));
   };
   // Weeks start on Monday.
