@@ -12,7 +12,7 @@ Built with plain HTML, CSS and JavaScript on top of Supabase (Postgres, Auth, St
 - A dead streak can be revived with 100 push-ups on either of the next two days. Each streak gets one recovery before it reaches 5 days and one after. The other person approves the proof. The missed day that killed the streak isn't counted.
 - The first account created is the owner. Everyone else sees nothing until the owner approves them. The group is capped at two people (`private.max_members()` in `supabase/setup.sql`).
 
-- The streak badge is shared. One person uploads it and the other approves it. Until then, both streaks show a flame.
+- The streak badge is shared. One person uploads it and the other approves it. Without one, or if you both agree to go back, each streak shows a flame. It changes colour every 30 days: red, orange, yellow, white, blue.
 - Marking a workout as trained together only labels it. The other person still logs their own.
 
 These rules live in the database, so changing the page's code in a browser can't get around them.
@@ -35,6 +35,8 @@ Everyone picks their own from **Settings > Titles**. The list itself can only be
 ```sql
 insert into public.titles (name) values ('First title'), ('Second title');
 ```
+
+`look` names a class in `style.css`. `min_days` locks a title until someone's best streak has reached that many days.
 
 ## Forgotten password
 

@@ -220,7 +220,7 @@ async function load() {
     db.from('gyms').select().order('name'),
     db.from('badges').select().neq('status', 'rejected').order('created_at', { ascending: false }),
     db.from('profiles').select('id, avatar_path, title_id').eq('status', 'approved'),
-    db.from('titles').select().order('name')
+    db.from('titles').select().order('min_days').order('name')
   ]);
   board = must(b); closesAt = board.closes_in == null ? 0 : Date.now() + board.closes_in * 1000; workouts = must(w); stickers = must(s); revivals = must(r); accounts = must(a);
   gyms = must(g); badges = must(bd);
@@ -233,7 +233,7 @@ async function load() {
   if (tab === 'calendar') await loadMonth();
   if (tab === 'analysis') await loadHistory();
   await signUrls([...workouts.flatMap(x => x.photos), ...stickers.map(x => x.image_path), ...revivals.map(x => x.proof_path),
-    ...badges.map(x => x.image_path), ...[...faces.values()].filter(Boolean)]);
+    ...badges.map(x => x.image_path).filter(Boolean), ...[...faces.values()].filter(Boolean)]);
   renderMain();
 }
 async function loadMonth() {
@@ -370,12 +370,19 @@ function face(id, name) {
   const url = faces.get(id) && src(faces.get(id));
   return url ? h('img', { className: 'face', src: url, alt: '' }) : h('span', { className: 'face', ariaHidden: 'true' }, (name || '?')[0]);
 }
-const FLAME = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#e5383b" d="M12.5 1.5c.8 4.200 6.5 6.800 6.5 13a7 7 0 0 1-14 0c0-3.200 1.600-5.200 3-6.800.2 1.900.9 2.900 1.900 3.400C9.5 7.5 10.300 4 12.5 1.5z"/><path fill="#ff8a7a" d="M12.300 12c.4 1.900 2.700 2.800 2.700 5.200a3 3 0 0 1-6 0c0-1.400.6-2.300 1.300-3 .2.7.5 1 .9 1.200-.1-1.300.3-2.5 1.100-3.400z"/></svg>';
+// A real flame changes colour as it gets hotter. Here the streak heats it up, one step every 30 days.
+const FLAMES = [
+  { from: 0, name: 'Red', outer: '#e5383b', inner: '#ff8a7a' }, { from: 30, name: 'Orange', outer: '#f9771c', inner: '#ffc27d' },
+  { from: 60, name: 'Yellow', outer: '#f7c325', inner: '#fff2ad' }, { from: 90, name: 'White', outer: '#fffaf0', inner: '#ffd9a0' },
+  { from: 120, name: 'Blue', outer: '#2f86ff', inner: '#bfe2ff' }
+];
+const flame = days => { const f = FLAMES.findLast(x => days >= x.from); return `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="${f.outer}" d="M12.5 1.5c.8 4.200 6.5 6.800 6.5 13a7 7 0 0 1-14 0c0-3.200 1.600-5.200 3-6.800.2 1.900.9 2.900 1.900 3.400C9.5 7.5 10.300 4 12.5 1.5z"/><path fill="${f.inner}" d="M12.300 12c.4 1.900 2.700 2.800 2.700 5.200a3 3 0 0 1-6 0c0-1.400.6-2.300 1.300-3 .2.7.5 1 .9 1.200-.1-1.300.3-2.5 1.100-3.400z"/></svg>`; };
 const liveBadge = () => badges.filter(b => b.status === 'approved').sort((a, b) => b.decided_at.localeCompare(a.decided_at))[0];
 const waitingBadge = () => badges.find(b => b.status === 'pending');
-function badge() {
+const usesFlame = () => !liveBadge()?.image_path;
+function badge(days) {
   const b = liveBadge();
-  return b ? h('img', { className: 'badge', src: src(b.image_path), alt: 'Streak badge' }) : h('span', { className: 'badge flame', innerHTML: FLAME });
+  return !usesFlame() ? h('img', { className: 'badge', src: src(b.image_path), alt: 'Streak badge' }) : h('span', { className: 'badge flame', innerHTML: flame(days) });
 }
 // Last 30 minutes for logging the day before yesterday. The time left comes from the database, not the phone's clock.
 let closesAt = 0;
@@ -397,6 +404,8 @@ function tick() {
     if (left < 0) { closesAt = 0; quietRefresh(); }
   }
 }
+const myDays = () => board.members.find(m => m.id === me.id).streak.current;
+const bigBadge = (b, alt) => b?.image_path ? h('img', { className: 'sticker big', src: src(b.image_path), alt }) : h('span', { className: 'big flame', innerHTML: flame(myDays()) });
 function badgeNotice() {
   const b = waitingBadge();
   if (!b || b.created_by === me.id) return null;
@@ -404,8 +413,8 @@ function badgeNotice() {
     must(await db.rpc('review_badge', { target: b.id, approve }));
     toast(approve ? 'New streak badge is on.' : 'Badge rejected.'); await reload();
   };
-  return h('section', { className: 'notice' }, h('h2', null, `${nameOf(b.created_by)} suggested a streak badge`),
-    h('img', { className: 'sticker big', src: src(b.image_path), alt: 'Suggested badge' }),
+  return h('section', { className: 'notice' }, h('h2', null, `${nameOf(b.created_by)} suggested ${b.image_path ? 'a streak badge' : 'going back to the flame'}`),
+    bigBadge(b, 'Suggested badge'),
     h('p', null, 'It shows next to both of your streaks if you approve it.'),
     h('div', { className: 'row' }, button('Approve', review(true), 'primary'), button('Reject', review(false))));
 }
@@ -413,7 +422,7 @@ function badgeNotice() {
 function title(m) {
   if (m.streak.state === 'broken') return h('p', { className: 'title dead' }, 'Skippa Sir!');
   const t = titles.find(x => x.id === worn.get(m.id));
-  return t && h('p', { className: 'title' }, t.name);
+  return t && h('p', { className: `title ${t.look || ''}` }, t.name);
 }
 function streakPanel(m) {
   const s = m.streak;
@@ -421,7 +430,7 @@ function streakPanel(m) {
     h('div', { className: 'top' },
       face(m.id, m.name),
       h('div', { className: 'who' }, h('h2', null, m.id === me.id ? `${m.name} (you)` : m.name), title(m), h('p', { className: 'dim' }, streakText(m))),
-      badge(), h('div', { className: 'count' }, String(s.current), h('small', null, `best ${s.best}`))),
+      badge(s.current), h('div', { className: 'count' }, String(s.current), h('small', null, `best ${s.best}`))),
     h('div', { className: 'bar', role: 'img', ariaLabel: `Last 14 days: ${m.days.filter(d => d.category).length} workout days` },
       m.days.map(d => h('div', {
         className: `plate ${d.category ? '' : d.revived ? 'revived' : 'rest'} ${d.date === board.today ? 'today' : ''}`,
@@ -852,12 +861,18 @@ function badgePart() {
       save: async image_path => { must(await db.from('badges').insert({ image_path })); toast('Sent to your buddy.'); }
     }), 'primary')),
     badgeNotice(),
-    h('div', { className: 'showcase' }, live ? h('img', { className: 'sticker big', src: src(live.image_path), alt: 'Current badge' }) : h('span', { className: 'big flame', innerHTML: FLAME }),
-      h('p', null, live ? 'This is your badge now.' : 'No badge yet, so your streaks show the flame.')),
-    wait?.created_by === me.id && h('div', { className: 'showcase' }, h('img', { className: 'sticker big', src: src(wait.image_path), alt: 'Your suggestion' }),
+    h('div', { className: 'showcase' }, bigBadge(live, 'Current badge'),
+      h('div', null, h('p', null, usesFlame() ? 'Your streaks show the flame.' : 'This is your badge now.'),
+        !wait && !usesFlame() && button('Use the flame instead', async () => {
+          must(await db.from('badges').insert({ image_path: null })); toast('Sent to your buddy.'); await reload();
+        }))),
+    wait?.created_by === me.id && h('div', { className: 'showcase' }, bigBadge(wait, 'Your suggestion'),
       h('div', null, h('p', null, 'Your suggestion is waiting for approval.'), button('Withdraw', async () => {
-        must(await db.from('badges').delete().eq('id', wait.id)); await removeFiles([wait.image_path]); await reload();
-      }, 'quiet')))
+        must(await db.from('badges').delete().eq('id', wait.id)); if (wait.image_path) await removeFiles([wait.image_path]); await reload();
+      }, 'quiet'))),
+    h('h3', null, 'The flame'),
+    h('p', { className: 'dim' }, "It gets hotter as your streak grows: a real flame's colours, coolest to hottest, one step every 30 days."),
+    h('div', { className: 'flames' }, FLAMES.map(f => h('div', null, h('span', { className: 'flame', innerHTML: flame(f.from) }), h('strong', null, f.name), h('small', { className: 'dim' }, f.from ? `${f.from} days` : 'Start'))))
   ];
 }
 function textForm(title, label, value, max, action, save) {
@@ -872,16 +887,21 @@ function textForm(title, label, value, max, action, save) {
   const d = dialog(title, form);
 }
 function titlesPart() {
-  const mine = worn.get(me.id) || null;
+  const mine = worn.get(me.id) || null, best = board.members.find(m => m.id === me.id).streak.best;
   const pick = id => async () => { must(await db.from('profiles').update({ title_id: id }).eq('id', me.id)); toast(id ? 'Title on.' : 'Title off.'); await reload(); };
   const wearer = t => board.members.filter(m => worn.get(m.id) === t.id).map(m => nameOf(m.id)).join(' and ');
   return [
     h('h2', null, 'Titles'),
     h('p', { className: 'dim' }, 'Your title shows under your name. If your streak dies it turns into Skippa Sir! until you train again.'),
-    titles.length ? h('div', { className: 'list' }, titles.map(t => h('div', { className: 'person' },
-      h('div', null, h('strong', null, t.name), wearer(t) && h('p', { className: 'dim' }, `Worn by ${wearer(t).replace(/^You/, 'you')}`)),
-      t.id === mine ? button('Take off', pick(null), 'quiet') : button('Wear', pick(t.id)))))
-      : h('p', { className: 'empty' }, 'No titles yet.')
+    h('div', { className: 'list' },
+      h('div', { className: 'person' }, h('strong', null, 'No title'), mine ? button('Choose', pick(null)) : h('span', { className: 'dim' }, 'Wearing')),
+      titles.map(t => h('div', { className: 'person' },
+        h('div', null, h('p', { className: `title ${t.look || ''}` }, t.name),
+          wearer(t) && h('p', { className: 'dim' }, `Worn by ${wearer(t).replace(/^You/, 'you')}`),
+          t.min_days > best && h('p', { className: 'dim' }, `Unlocks at a ${t.min_days}-day streak. Your best is ${best}.`)),
+        t.id === mine ? h('span', { className: 'dim' }, 'Wearing') : t.min_days > best ? h('span', { className: 'dim' }, 'Locked') : button('Wear', pick(t.id)))),
+      h('div', { className: 'person' }, h('div', null, h('p', { className: 'title dead' }, 'Skippa Sir!'), h('p', { className: 'dim' }, "You can't pick this one. A dead streak puts it on.")))
+    )
   ];
 }
 function gymsPart() {

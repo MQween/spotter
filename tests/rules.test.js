@@ -192,6 +192,19 @@ test('titles: pick your own from a list nobody can edit in the app', async () =>
   assert.equal((await B.from('profiles').select().eq('id', A.id).single()).data.title_id, id, "someone else's title");
   sql('delete from public.titles'); assert.equal((await A.from('profiles').select().eq('id', A.id).single()).data.title_id, null);
 });
+test('a long-streak title unlocks from your best streak', async () => {
+  wipeLogs(); const id = sql("insert into public.titles (name, min_days) values ('Sixty', 5) returning id").split('\n')[0];
+  const wear = who => who.from('profiles').update({ title_id: id }).eq('id', who.id);
+  for (const d of [1, 2, 3, 4]) { setDay(d); await log(A, d); }
+  assert.match((await wear(A)).error.message, /5-day streak/); setDay(5); await log(A, 5);
+  assert.ifError((await wear(A)).error); assert.match((await wear(B)).error.message, /5-day streak/);
+  setDay(30); assert.equal((await streak(A)).current, 0); assert.ifError((await A.from('profiles').update({ title_id: null }).eq('id', A.id)).error); assert.ifError((await wear(A)).error, 'stays yours');
+  sql('delete from public.titles');
+});
+test('going back to the flame needs the other person too', async () => {
+  const b = (await A.from('badges').insert({ image_path: null }).select().single()).data; assert.equal(b.status, 'pending');
+  assert.ok((await A.rpc('review_badge', { target: b.id, approve: true })).error); assert.ifError((await B.rpc('review_badge', { target: b.id, approve: true })).error);
+});
 test('you can change your own name and picture, and nothing else', async () => {
   const { p } = await upload(B);
   assert.ifError((await B.from('profiles').update({ display_name: 'Benny', avatar_path: p }).eq('id', B.id)).error);
