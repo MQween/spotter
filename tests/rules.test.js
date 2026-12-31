@@ -158,6 +158,14 @@ test('gyms are shared, unique, and only their maker can delete them', async () =
   assert.ifError((await A.from('gyms').delete().eq('id', g.data.id)).error);
   assert.equal((await B.from('workouts').select().eq('id', w.data.id).single()).data.gym_id, null);
 });
+test('at home and park are always there, and nobody can change them', async () => {
+  const all = (await B.from('gyms').select().not('builtin', 'is', null).order('name')).data; assert.deepEqual(all.map(g => g.name), ['At home', 'Park']);
+  for (const who of [A, B]) {
+    assert.equal((await who.from('gyms').update({ name: 'x' }).eq('id', all[0].id).select()).data.length, 0);
+    assert.equal((await who.from('gyms').delete().eq('id', all[0].id).select()).data.length, 0);
+  }
+  assert.ok((await A.from('gyms').insert({ name: 'Mine', builtin: 'bed' })).error);
+});
 test('gyms: only whoever added one renames it, and everyone has their own type', async () => {
   const g = (await A.from('gyms').insert({ name: 'Group', location: 'North' }).select().single()).data;
   assert.ifError((await A.from('gyms').insert({ name: 'Group', location: 'South' })).error, 'another branch');

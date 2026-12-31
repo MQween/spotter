@@ -525,4 +525,9 @@ create policy "set own" on public.gym_types for insert to authenticated
 create policy "change own" on public.gym_types for update to authenticated
   using (user_id = auth.uid() and private.is_approved()) with check (user_id = auth.uid());
 
+-- Places that are always there for everyone. Nobody made them, so nobody can rename or delete them.
+-- The value picks the symbol in app.js.
+alter table public.gyms add column builtin text check (builtin ~ '^[a-z]{1,20}$');
+insert into public.gyms (name, builtin, created_by) values ('At home', 'bed', null), ('Park', 'tree', null);
+
 commit;

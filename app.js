@@ -226,7 +226,7 @@ async function load() {
     db.from('gym_types').select()
   ]);
   board = must(b); closesAt = board.closes_in == null ? 0 : Date.now() + board.closes_in * 1000; workouts = must(w); stickers = must(s); revivals = must(r); accounts = must(a);
-  gyms = must(g); gymTypes = must(gt); badges = must(bd);
+  gyms = must(g).sort((a, b) => !!a.builtin - !!b.builtin); gymTypes = must(gt); badges = must(bd);
   faces = new Map(must(pr).map(x => [x.id, x.avatar_path]));
   titles = must(tt); worn = new Map(pr.data.map(x => [x.id, x.title_id])); owner = pr.data.find(x => x.is_owner)?.id;
   hasMore = workouts.length > limit;
@@ -709,7 +709,7 @@ function card(w) {
       h('div', { className: 'photos' }, w.photos.map((p, i) => h('button', {
         type: 'button', ariaLabel: `Open photo ${i + 1} of ${w.photos.length}`,
         onclick: () => dialog(w.title, h('img', { src: src(p), alt: w.title }), 'photo')
-      }, h('img', { src: src(p), alt: '', loading: 'lazy' })))),
+      }, h('img', { src: src(p), alt: '', loading: 'lazy' }), w.photos.length > 1 && h('span', { className: 'nth', ariaHidden: 'true' }, `${i + 1}/${w.photos.length}`)))),
       chips.length > 0 && tray(w.id, chips)),
     h('div', { className: 'body' },
       h('div', { className: 'row' }, h('span', { className: 'tag', css: COLOURS[w.category] }, w.category),
@@ -731,9 +731,15 @@ const GYM_ICONS = {
   plane: ['Away', '<path d="M21 16v-2l-8-5V3.500a1.500 1.500 0 0 0-3 0V9l-8 5v2l8-2.500V19l-2 1.500V22l3.500-1 3.500 1v-1.500L13 19v-5.500z"/>'],
   random: ['Random', '<path fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round" d="M2.500 6.500H5.500C11.500 6.500 11 17.500 17 17.500H21M2.500 17.500H5.500C6.900 17.500 8 16.900 8.800 15.900M13.700 8.100C14.500 7.100 15.600 6.500 17 6.500H21M18.500 3.500 21.500 6.500 18.500 9.500M18.500 14.500 21.500 17.500 18.500 20.500"/>']
 };
-const gymIcon = key => GYM_ICONS[key] && h('span', { className: 'gymicon', innerHTML: `<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">${GYM_ICONS[key][1]}</svg>` });
+// For the places that are always there. Not offered as gym types.
+const PLACE_ICONS = {
+  bed: ['', '<path d="M2 5h2.500v8H11V8h7a4 4 0 0 1 4 4v7h-2.500v-3h-15v3H2z"/><circle cx="7.700" cy="9.700" r="2.200"/>'],
+  tree: ['', '<path d="M12 2 5.500 10H8l-4 6.500h6.700V22h2.600v-5.500H20L16 10h2.500z"/>']
+};
+const gymIcon = key => { const i = GYM_ICONS[key] || PLACE_ICONS[key]; return i && h('span', { className: 'gymicon', innerHTML: `<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">${i[1]}</svg>` }); };
 // What a gym is to someone: their own choice, or else the other person's. The other's home is away for them.
 function gymType(g, user = me.id) {
+  if (g.builtin) return g.builtin;
   const set = gymTypes.filter(t => t.gym_id === g.id && board.members.some(m => m.id === t.user_id));
   const own = set.find(t => t.user_id === user);
   if (own) return own.type;
@@ -795,7 +801,7 @@ function workoutForm(w) {
   const gymList = h('select', { id: 'gym', onchange: () => {
     newGym.hidden = gymList.value !== 'new'; newGym.required = !newGym.hidden;
     if (!newGym.hidden) newGym.focus();
-  } }, h('option', { value: '' }, 'Not set'), gyms.map(g => h('option', { value: g.id, selected: g.id === gym }, gymText(g) + (gymType(g) ? ` (${GYM_ICONS[gymType(g)]?.[0]})` : ''))), h('option', { value: 'new' }, 'Add a new gym'));
+  } }, h('option', { value: '' }, 'Not set'), gyms.map(g => h('option', { value: g.id, selected: g.id === gym }, gymText(g) + (GYM_ICONS[gymType(g)] ? ` (${GYM_ICONS[gymType(g)][0]})` : ''))), h('option', { value: 'new' }, 'Add a new gym'));
   // Intensity is optional, so tapping the chosen one clears it.
   const effort = x => {
     const input = h('input', { type: 'radio', name: 'intensity', value: x, checked: w?.intensity === x });
@@ -958,8 +964,8 @@ function gymsPart() {
   return [
     h('div', { className: 'month' }, h('h2', null, 'Gyms'), button('Add a gym', () => gymForm(), 'primary')),
     gyms.length ? h('div', { className: 'list' }, gyms.map(g => h('div', { className: 'person' },
-      h('div', null, h('strong', null, gymName(g)), g.created_by !== me.id && h('p', { className: 'dim' }, `Added by ${nameOf(g.created_by)}`)),
-      h('div', { className: 'row' }, button('Edit', () => gymForm(g), 'quiet'),
+      h('div', null, h('strong', null, gymName(g)), g.created_by !== me.id && h('p', { className: 'dim' }, g.builtin ? 'Always on the list' : `Added by ${nameOf(g.created_by)}`)),
+      !g.builtin && h('div', { className: 'row' }, button('Edit', () => gymForm(g), 'quiet'),
         g.created_by === me.id && button('Delete', () => confirmBox(`Delete ${gymText(g)}?`, 'Workouts logged there stay, but no longer show a gym.', 'Delete', async () => {
           must(await db.from('gyms').delete().eq('id', g.id)); await reload();
         }), 'quiet')))))
@@ -1027,7 +1033,7 @@ function analysisTab() {
     return h('section', { className: 'panel' }, h('h2', null, title), list.length > 0 && legend(),
       list.length ? h('div', { className: 'bars' }, list.map(([label, v, shown]) => h('div', { className: 'set' }, h('span', null, shown || label),
         h('div', null, v.map((n, i) => h('div', { className: 'line', title: `${nameOf(people[i].id)}, ${label}: ${n}` },
-          h('i', { className: colours ? 'fade' : n > 0 ? 'solid' : '', style: `--c:${colours ? colours[label] : look(people[i])[0]};--from:${look(people[i])[0]};--blend:${look(people[i])[1]}px;width:calc((100% - 34px) * ${n / max})` }), h('b', null, String(n))))))))
+          h('i', { className: colours ? 'fade' : '', style: `--c:${colours ? colours[label] : look(people[i])[0]};--from:${look(people[i])[0]};--blend:${look(people[i])[1]}px;width:calc((100% - 34px) * ${n / max})` }), h('b', null, String(n))))))))
         : h('p', { className: 'dim' }, 'Nothing logged for this yet.'));
   };
   // Weeks start on Monday.
@@ -1043,7 +1049,7 @@ function analysisTab() {
     h('section', { className: 'panel' }, h('h2', null, 'Workouts per week'), legend(),
       h('div', { className: 'weeks' }, weeks.map(w => h('div', { className: 'week' },
         h('div', { className: 'cols' }, w.n.map((n, i) => h('div', { title: `${nameOf(people[i].id)}, week of ${short(w.start)}: ${n}` },
-          n > 0 && h('b', null, String(n)), h('i', { className: n > 0 ? 'solid' : '', style: `--c:${look(people[i])[0]};height:${n / top * 110}px` })))),
+          n > 0 && h('b', null, String(n)), h('i', { style: `--c:${look(people[i])[0]};height:${n / top * 110}px` })))),
         h('small', null, short(w.start)))))),
     pills([[30, 'Last 30 days'], [90, 'Last 90 days'], [0, 'All time']], period, k => { period = k; }),
     h('div', { className: 'panels' },
