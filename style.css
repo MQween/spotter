@@ -290,9 +290,11 @@ td { font-weight: 600; font-variant-numeric: tabular-nums; }
 .title { font-weight: 600; font-size: 15px; overflow-wrap: anywhere; }
 .title.dead { color: #ff4d50; animation: pulse 1.4s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .35; } }
-/* Black can't be read on a dark page, so a thin light edge holds the letters. */
-.title.locked { color: #000; text-shadow: 0 0 1px #d5d7d9, 0 0 1px #d5d7d9, 0 0 2px #d5d7d9, 0 0 7px rgba(255, 255, 255, .3); animation: locked 5s ease-in-out infinite; }
-@keyframes locked { 50% { color: #8d9195; text-shadow: 0 0 1px transparent, 0 0 1px transparent, 0 0 2px transparent, 0 0 7px rgba(255, 255, 255, .1); } }
+/* Black and dark grey bands drift diagonally through the letters. One full band pair is as wide as the words, so half is always black. */
+.title.locked { width: fit-content; color: transparent; -webkit-background-clip: text; background-clip: text;
+  background-image: repeating-linear-gradient(115deg, #000 0 28px, #74797e 34px 50px, #000 56px); background-size: 400px 100%;
+  animation: locked 6s linear infinite; }
+@keyframes locked { from { background-position: -61.8px 0; } to { background-position: 0 0; } }
 .flames { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-top: 14px; max-width: 460px; }
 .flames div { display: grid; justify-items: center; text-align: center; font-size: 14px; }
 .flames .flame { width: 44px; height: 44px; margin-bottom: 6px; }
