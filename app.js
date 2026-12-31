@@ -16,11 +16,12 @@ const { h, app, toastBox } = (() => {
 
 // Category colours follow Olympic plate colours.
 const COLOURS = {
-  'Push': '#e5383b', 'Pull': '#3b82e0', 'Legs': '#f2c230', 'Upper Body': '#f07f3c',
-  'Lower Body': '#46a758', 'Full Body': '#f3f1ec', 'Arms': '#c06be0', 'Other': '#8b9096'
+  'Push': '#e5383b', 'Pull': '#3b82e0', 'Legs': '#46a758', 'Upper Body': '#a35ce6',
+  'Lower Body': '#f2c230', 'Full Body': '#f3f1ec', 'Arms': '#f07f3c', 'Other': '#8b9096'
 };
 const INTENSITY = ['Chilling!!', 'Maintenance', 'Light Weight Baby'];
 const PEOPLE = ['#3987e5', '#d95926']; // chart colours for you and your buddy, checked for colour blindness
+const GREYS = { owner: '#565b61', buddy: '#b4b8bc' }; // workout type bars start in these: the owner's is the dark one, on both phones
 const MAX_UPLOAD = 50 * 1024 * 1024;
 const PAGE = 20;
 
@@ -31,7 +32,7 @@ const cfg = window.SPOTTER || {};
 const db = cfg.url && cfg.key ? supabase.createClient(cfg.url, cfg.key) : null;
 let me = null, board = null, workouts = [], stickers = [], revivals = [], accounts = [], limit = PAGE, hasMore = false;
 let tab = 'workouts', month = '', picked = '', monthWorkouts = [], monthRevivals = [];
-let titles = [], worn = new Map(), hidden = new Set(); // worn: who has which title, hidden: people hidden in the calendar
+let titles = [], worn = new Map(), hidden = new Set(), owner = null; // worn: who has which title, hidden: people hidden in the calendar
 let gyms = [], badges = [], faces = new Map(), history = [], section = 'reactions', period = 30;
 const urls = new Map(); // storage path -> { url, until }
 
@@ -219,13 +220,13 @@ async function load() {
     me.is_owner ? db.rpc('list_accounts') : { data: [] },
     db.from('gyms').select().order('name'),
     db.from('badges').select().neq('status', 'rejected').order('created_at', { ascending: false }),
-    db.from('profiles').select('id, avatar_path, title_id').eq('status', 'approved'),
+    db.from('profiles').select('id, avatar_path, title_id, is_owner').eq('status', 'approved'),
     db.from('titles').select().order('min_days').order('name')
   ]);
   board = must(b); closesAt = board.closes_in == null ? 0 : Date.now() + board.closes_in * 1000; workouts = must(w); stickers = must(s); revivals = must(r); accounts = must(a);
   gyms = must(g); badges = must(bd);
   faces = new Map(must(pr).map(x => [x.id, x.avatar_path]));
-  titles = must(tt); worn = new Map(pr.data.map(x => [x.id, x.title_id]));
+  titles = must(tt); worn = new Map(pr.data.map(x => [x.id, x.title_id])); owner = pr.data.find(x => x.is_owner)?.id;
   hasMore = workouts.length > limit;
   workouts = workouts.slice(0, limit);
   month ||= board.today.slice(0, 7);
@@ -967,14 +968,15 @@ function analysisTab() {
     return (of(m, () => true) / span * 7).toFixed(1).replace('.0', '');
   };
   const together = new Set(rows.filter(w => w.together).map(w => w.workout_date)).size;
-  const legend = () => h('div', { className: 'legend' }, people.map((m, i) => h('span', { css: PEOPLE[i] }, nameOf(m.id))));
-  const bars = (title, options) => {
+  const grey = m => m.id === owner ? GREYS.owner : GREYS.buddy;
+  const legend = greys => h('div', { className: 'legend' }, people.map((m, i) => h('span', { css: greys ? grey(m) : PEOPLE[i] }, nameOf(m.id))));
+  const bars = (title, options, colours) => {
     const list = options.map(([label, test]) => [label, people.map(m => of(m, test))]).filter(([, v]) => v.some(Boolean));
     const max = Math.max(1, ...list.flatMap(([, v]) => v));
-    return h('section', { className: 'panel' }, h('h2', null, title), list.length > 0 && legend(),
+    return h('section', { className: 'panel' }, h('h2', null, title), list.length > 0 && legend(colours),
       list.length ? h('div', { className: 'bars' }, list.map(([label, v]) => h('div', { className: 'set' }, h('span', null, label),
         h('div', null, v.map((n, i) => h('div', { className: 'line', title: `${nameOf(people[i].id)}, ${label}: ${n}` },
-          h('i', { style: `--c:${PEOPLE[i]};width:calc((100% - 34px) * ${n / max})` }), h('b', null, String(n))))))))
+          h('i', { className: colours ? 'fade' : '', style: `--c:${colours ? colours[label] : PEOPLE[i]};--from:${grey(people[i])};width:calc((100% - 34px) * ${n / max})` }), h('b', null, String(n))))))))
         : h('p', { className: 'dim' }, 'Nothing logged for this yet.'));
   };
   // Weeks start on Monday.
@@ -1001,7 +1003,7 @@ function analysisTab() {
           row('Workouts per week', perWeek),
           row('Best streak ever', m => m.streak.best))),
         people.length > 1 && h('p', { className: 'dim' }, `You trained together on ${days(together)}.`)),
-      bars('Workout types', Object.keys(COLOURS).map(c => [c, w => w.category === c])),
+      bars('Workout types', Object.keys(COLOURS).map(c => [c, w => w.category === c]), COLOURS),
       bars('Intensity', INTENSITY.map(x => [x, w => w.intensity === x])),
       bars('Gyms', gyms.map(g => [g.name, w => w.gym_id === g.id])))
   ];

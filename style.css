@@ -263,6 +263,8 @@ label.check input { width: 24px; height: 24px; margin: 0; flex: none; accent-col
 .set > div { display: grid; gap: 2px; border-left: 1px solid var(--line); }
 .line { display: flex; align-items: center; gap: 8px; height: 18px; }
 .line i { height: 14px; border-radius: 0 4px 4px 0; background: var(--c); }
+/* Whose bar it is, then a quick blend into the workout type. The percentages keep the blend whole on short bars. */
+.line .fade { background: linear-gradient(90deg, var(--from) min(16px, 25%), var(--c) min(46px, 80%)); }
 .line b { font-size: 14px; font-weight: 500; }
 table { width: 100%; border-collapse: collapse; }
 th, td { padding: 9px 0 9px 10px; text-align: right; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
@@ -313,5 +315,6 @@ td { font-weight: 600; font-variant-numeric: tabular-nums; }
 .flames .flame { width: 44px; height: 44px; margin-bottom: 6px; }
 @media (prefers-reduced-motion: reduce) { .title.dead, .title.locked, .title.lion, .title.lion::before, .title.lion::after { animation: none; } }
 .filters { margin-bottom: 12px; }
+.filters button { min-height: 34px; padding: 4px 26px; font-size: 14px; }
 .filters .off { color: var(--dim); background: none; box-shadow: inset 0 0 0 1px var(--line); }
 @media (max-width: 700px) { .pills { flex-wrap: wrap; overflow: visible; } }
