@@ -248,8 +248,10 @@ async function load() {
     ...badges.map(x => x.image_path).filter(Boolean), ...[...faces.values()].filter(Boolean)]);
   renderMain();
 }
+// Days from the month before that share the first week. Weeks start on Monday.
+const daysBefore = () => (new Date(month + '-01T00:00Z').getUTCDay() + 6) % 7;
 async function loadMonth() {
-  const from = `${month}-01`, to = shift(nextMonth(month, 1) + '-01', -1);
+  const from = shift(`${month}-01`, -daysBefore()), to = shift(nextMonth(month, 1) + '-01', -1);
   const [w, r] = await Promise.all([
     db.from('workouts').select(WORKOUT).gte('workout_date', from).lte('workout_date', to).order('created_at', { ascending: false }),
     db.from('revivals').select('user_id, revive_date').eq('status', 'approved').gte('revive_date', from).lte('revive_date', to)
@@ -548,15 +550,15 @@ function workoutsTab() {
 // ---------- Calendar ----------
 
 function calendarTab() {
-  const first = new Date(month + '-01T00:00Z'), blanks = (first.getUTCDay() + 6) % 7;
+  const first = new Date(month + '-01T00:00Z'), before = daysBefore();
   const total = +shift(nextMonth(month, 1) + '-01', -1).slice(8);
   const move = n => async () => {
     month = nextMonth(month, n);
     picked = month === board.today.slice(0, 7) ? board.today : `${month}-01`;
     await reload();
   };
-  const cell = n => {
-    const date = `${month}-${String(n).padStart(2, '0')}`, said = [];
+  const cell = date => {
+    const said = [];
     // On shared days you are always the bottom-left half and your buddy the top-right.
     const tiles = board.members.slice(0, 2).map((m, i) => {
       if (hidden.has(m.id)) return null;
@@ -576,10 +578,10 @@ function calendarTab() {
       tiles.push(edges);
     }
     return h('button', {
-      type: 'button', className: `${date === board.today ? 'today' : ''} ${split ? 'split' : ''}`, disabled: date > board.today,
+      type: 'button', className: `${date === board.today ? 'today' : ''} ${split ? 'split' : ''} ${date < month ? 'before' : ''}`, disabled: date > board.today,
       'aria-pressed': String(date === picked), ariaLabel: `${pretty(date)}. ${said.join(', ') || 'No workouts'}`,
       onclick: () => { picked = date; renderMain(); }
-    }, tiles, h('b', null, String(n)));
+    }, tiles, h('b', null, String(+date.slice(8))));
   };
   const list = monthWorkouts.filter(w => w.workout_date === picked && !hidden.has(w.user_id));
   const push = monthRevivals.filter(r => r.revive_date === picked && !hidden.has(r.user_id));
@@ -593,7 +595,7 @@ function calendarTab() {
       renderMain();
     }, hidden.has(m.id) ? 'off' : ''))),
     h('div', { className: 'cal' }, ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => h('small', null, d)),
-      Array.from({ length: blanks }, () => h('span')), Array.from({ length: total }, (_, i) => cell(i + 1))),
+      Array.from({ length: before + total }, (_, i) => cell(shift(`${month}-01`, i - before)))),
     board.members.length > 1 && !hidden.size && h('p', { className: 'dim small' }, `When you both train, you are bottom left and ${board.members[1].name} is top right.`),
     h('div', { className: 'key' }, Object.entries(COLOURS).map(([c, css]) => h('span', { className: 'tag', css }, c))),
     h('h2', { className: 'day' }, dayName(picked)),
