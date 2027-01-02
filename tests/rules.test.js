@@ -20,9 +20,9 @@ const log = (c, n, extra = {}) => c.from('workouts').insert({ workout_date: day(
 const streak = async c => (await c.rpc('get_board')).data.members.find(m => m.id === c.id).streak;
 const upload = async c => { const p = `${c.id}/${Math.random()}.png`; const r = await c.storage.from('media').upload(p, png, { contentType: 'image/png' }); return { p, error: r.error }; };
 const wipeLogs = () => sql('delete from public.workouts; delete from public.revivals');
-let A, B, C;
+let A, B, C, D;
 
-test.before(async () => { sql('delete from auth.users'); setDay(1); setLate(false); A = await join('ana'); B = await join('ben'); C = await join('cat'); });
+test.before(async () => { sql('delete from auth.users'); setDay(1); setLate(false); A = await join('ana'); B = await join('ben'); C = await join('cat'); D = await join('dan'); });
 test.after(() => sql(`create or replace function private.is_late_night() returns boolean language sql stable set search_path='' as $$ select (now() at time zone 'Europe/London')::time <= time '02:30' $$; create or replace function private.today() returns date language sql stable set search_path='' as $$ select (now() at time zone 'Europe/London')::date $$`));
 
 test('pending accounts and signed-out visitors see nothing', async () => {
@@ -41,11 +41,10 @@ test('nobody can approve themselves', async () => {
   assert.ok((await B.rpc('decide_account', { target: B.id, approve: true })).error);
   assert.ok((await B.from('profiles').update({ status: 'approved' }).eq('id', B.id)).error);
 });
-test('approving twice, even at once, leaves one member; third is refused', async () => {
+test('approving twice, even at once, leaves one member', async () => {
   const rs = await Promise.all([1, 2, 3, 4].map(() => A.rpc('decide_account', { target: B.id, approve: true })));
   rs.forEach(r => assert.ifError(r.error));
   assert.equal(sql("select count(*) from public.profiles where status='approved'"), '2');
-  assert.match((await A.rpc('decide_account', { target: C.id, approve: true })).error.message, /full/);
   assert.ok((await client().auth.signUp({ email: 'BEN@example.com', password: 'password123' })).error);
 });
 test('only today and yesterday; date cannot be edited', async () => {
@@ -152,9 +151,9 @@ test('gyms are shared, unique, and only their maker can delete them', async () =
   assert.equal((await C.from('gyms').select()).data.length, 0);
   assert.ok((await C.from('gyms').insert({ name: 'x' })).error);
   setDay(20);
-  const w = await log(B, 20, { gym_id: g.data.id, intensity: 'Chilling!!', together: true }); assert.ifError(w.error);
+  const w = await log(B, 20, { gym_id: g.data.id, intensity: 'Chilling!!', with_people: [A.id] }); assert.ifError(w.error);
   assert.ok((await log(B, 20, { intensity: 'max' })).error);
-  assert.equal((await A.from('workouts').select().eq('workout_date', day(20)).eq('user_id', A.id)).data.length, 0, 'together never logs for the other person');
+  assert.equal((await A.from('workouts').select().eq('workout_date', day(20)).eq('user_id', A.id)).data.length, 0, 'a label never logs for the other person');
   assert.ifError((await A.from('gyms').delete().eq('id', g.data.id)).error);
   assert.equal((await B.from('workouts').select().eq('id', w.data.id).single()).data.gym_id, null);
 });
@@ -210,19 +209,6 @@ test('songs only link to Spotify or SoundCloud', async () => {
   assert.ok((await set({ song_url: url })).error, 'needs a title'); assert.ok((await set({ song_image: cover })).error, 'needs a song'); assert.ok((await set({ song_artist: 'A' })).error, 'needs a song');
   assert.ifError((await set({})).error);
 });
-test('a streak badge needs the other person', async () => {
-  const { p } = await upload(A);
-  assert.ok((await B.from('badges').insert({ image_path: p })).error, "someone else's file");
-  assert.ok((await A.from('badges').insert({ image_path: p, status: 'approved' })).error);
-  const b = (await A.from('badges').insert({ image_path: p }).select().single()).data;
-  assert.equal(b.status, 'pending');
-  assert.ok((await B.from('badges').insert({ image_path: (await upload(B)).p })).error, 'one at a time');
-  assert.ok((await A.rpc('review_badge', { target: b.id, approve: true })).error, 'own badge');
-  assert.ok((await C.rpc('review_badge', { target: b.id, approve: true })).error, 'not a member');
-  assert.ifError((await B.rpc('review_badge', { target: b.id, approve: true })).error);
-  assert.ok((await B.rpc('review_badge', { target: b.id, approve: false })).error, 'already decided');
-  assert.equal((await A.from('badges').delete().eq('id', b.id).select()).data.length, 0, 'approved ones stay');
-});
 test('titles: pick your own from a list nobody can edit in the app', async () => {
   const id = sql("delete from public.titles; insert into public.titles (name) values ('Tester') returning id").split('\n')[0];
   assert.equal((await B.from('titles').select()).data.length, 1); assert.equal((await C.from('titles').select()).data.length, 0, 'not a member');
@@ -241,10 +227,6 @@ test('a long-streak title unlocks from your best streak', async () => {
   setDay(30); assert.equal((await streak(A)).current, 0); assert.ifError((await A.from('profiles').update({ title_id: null }).eq('id', A.id)).error); assert.ifError((await wear(A)).error, 'stays yours');
   sql('delete from public.titles');
 });
-test('going back to the flame needs the other person too', async () => {
-  const b = (await A.from('badges').insert({ image_path: null }).select().single()).data; assert.equal(b.status, 'pending');
-  assert.ok((await A.rpc('review_badge', { target: b.id, approve: true })).error); assert.ifError((await B.rpc('review_badge', { target: b.id, approve: true })).error);
-});
 test('you can change your own name and picture, and nothing else', async () => {
   const { p } = await upload(B);
   assert.ifError((await B.from('profiles').update({ display_name: 'Benny', avatar_path: p }).eq('id', B.id)).error);
@@ -255,8 +237,67 @@ test('you can change your own name and picture, and nothing else', async () => {
   assert.equal((await A.from('profiles').update({ display_name: 'x' }).eq('id', B.id).select()).data.length, 0);
   assert.equal((await C.from('profiles').update({ display_name: 'x' }).eq('id', C.id).select()).data.length, 0, 'not approved');
 });
+test('trained with: people you can see, and typed names', async () => {
+  setDay(21); const w = (await log(A, 21, { with_people: [B.id], with_names: ['Sam', 'Jo'] })); assert.ifError(w.error); assert.deepEqual(w.data.with_names, ['Sam', 'Jo']);
+  assert.ok((await log(B, 21, { with_people: [C.id] })).error); assert.ok((await log(B, 21, { with_people: [B.id] })).error, 'yourself');
+  assert.ok((await log(A, 21, { with_names: [' '] })).error); assert.ok((await log(A, 21, { with_names: ['x'.repeat(31)] })).error); assert.ok((await log(A, 21, { with_names: Array(11).fill('x') })).error);
+  sql(`insert into public.companions values ('${B.id}', 'Pat')`);
+  assert.deepEqual((await B.from('companions').select('name')).data, [{ name: 'Pat' }]); assert.equal((await A.from('companions').select()).data.length, 0, 'not even the owner');
+  assert.ok((await B.from('companions').insert({ name: 'x' })).error);
+});
+test('three people: the owner sees both, they do not see each other', async () => {
+  wipeLogs(); setDay(22);
+  assert.ifError((await A.rpc('decide_account', { target: C.id, approve: true })).error);
+  assert.match((await A.rpc('decide_account', { target: D.id, approve: true })).error.message, /full/);
+  const pa = await upload(A), pb = await upload(B), sb = await upload(B);
+  const a = (await log(A, 22, { photos: [pa.p], with_people: [B.id] })).data, b = (await log(B, 22, { photos: [pb.p] })).data, c = (await log(C, 22)).data;
+  const sees = async who => (await who.from('workouts').select()).data.map(w => w.id).sort(), ids = (...x) => x.map(w => w.id).sort();
+  const board = async who => (await who.rpc('get_board')).data, url = (who, f) => who.storage.from('media').createSignedUrl(f, 60);
+  assert.deepEqual(await sees(A), ids(a, b, c)); assert.deepEqual(await sees(B), ids(a, b)); assert.deepEqual(await sees(C), ids(a, c));
+  assert.deepEqual((await board(A)).members.map(m => m.id), [A.id, B.id, C.id]); assert.deepEqual((await board(C)).members.map(m => m.id), [C.id, A.id]);
+  assert.deepEqual((await board(B)).members.map(m => m.id), [B.id, A.id]);
+  assert.deepEqual((await C.from('profiles').select()).data.map(p => p.id).sort(), [A.id, C.id].sort());
+  assert.ifError((await url(C, pa.p)).error); assert.ok((await url(C, pb.p)).error, "a hidden person's photo"); assert.ok((await url(B, pa.p)).data);
+  assert.ok(!(await C.storage.from('media').list(B.id)).data.some(f => pb.p.endsWith(f.name)));
+  // reactions are shared, and show on the owner's workouts
+  const st = (await B.from('stickers').insert({ name: 'mine', image_path: sb.p }).select().single()).data;
+  assert.ifError((await url(C, sb.p)).error, 'reaction pictures are shared');
+  assert.ifError((await B.from('reactions').insert({ workout_id: a.id, sticker_id: st.id })).error);
+  assert.ifError((await C.from('reactions').insert({ workout_id: a.id, sticker_id: st.id })).error);
+  assert.ok((await C.from('reactions').insert({ workout_id: b.id, sticker_id: st.id })).error, 'on a hidden workout');
+  await A.from('reactions').insert({ workout_id: b.id, sticker_id: st.id });
+  assert.equal((await C.from('reactions').select()).data.length, 2); assert.equal((await A.from('reactions').select()).data.length, 3);
+  assert.equal((await board(C)).names[B.id], 'Benny');
+  // gyms: theirs stay out of sight, even with the same name
+  const g = (await B.from('gyms').insert({ name: 'Secret gym' }).select().single()).data;
+  const gyms = async who => (await who.from('gyms').select().is('builtin', null)).data.map(x => x.name);
+  assert.ok(!(await gyms(C)).includes('Secret gym')); assert.ok((await gyms(A)).includes('Secret gym'));
+  assert.ok((await A.from('gyms').insert({ name: 'secret gym' })).error); assert.ifError((await C.from('gyms').insert({ name: 'Secret gym' })).error);
+  await B.from('gym_types').insert({ gym_id: g.id, type: 'house' }); assert.equal((await C.from('gym_types').select()).data.length, 0);
+  await log(A, 22, { gym_id: g.id }); assert.ok((await C.from('gyms').select().eq('id', g.id)).data.length === 1, 'used on a workout you see');
+  // only the owner links people
+  const [x, y] = [B.id, C.id].sort();
+  assert.ok((await B.from('links').insert({ a: x, b: y })).error); assert.equal((await B.from('links').select()).data.length, 0);
+  assert.ifError((await A.from('links').insert({ a: x, b: y })).error);
+  assert.ok((await sees(C)).includes(b.id), 'old workouts too'); assert.ok((await sees(B)).includes(c.id)); assert.ifError((await url(C, pb.p)).error);
+  assert.ifError((await A.from('links').delete().eq('a', x).eq('b', y)).error); assert.ok(!(await sees(C)).includes(b.id));
+});
+test('push-ups: the first two check each other, the third needs no approval', async () => {
+  wipeLogs(); setDay(1); await log(A, 1); await log(C, 1); setDay(5);
+  const send = async who => who.rpc('submit_revival', { proof: (await upload(who)).p });
+  assert.ifError((await send(C)).error); let s = await streak(C); assert.equal(s.pending, false); assert.equal(s.state, 'done'); assert.equal(s.current, 4);
+  assert.ifError((await send(A)).error); assert.equal((await streak(A)).pending, true);
+  assert.equal((await C.from('revivals').select().eq('user_id', A.id)).data.length, 0, 'the third never sees a waiting proof');
+  const r = (await B.from('revivals').select()).data; assert.equal(r.length, 1);
+  assert.match((await C.rpc('review_revival', { target: r[0].id, approve: true })).error.message, /do not approve/);
+  assert.ifError((await B.rpc('review_revival', { target: r[0].id, approve: true })).error); assert.equal((await streak(A)).state, 'done');
+  assert.ok((await C.from('profiles').update({ checks_pushups: true }).eq('id', C.id)).error);
+});
 test('removing someone cuts access straight away and frees the place', async () => {
   assert.ifError((await A.rpc('decide_account', { target: B.id, approve: false })).error);
   assert.equal((await B.from('workouts').select()).data.length, 0);
-  assert.ifError((await A.rpc('decide_account', { target: C.id, approve: true })).error);
+  assert.ifError((await A.rpc('decide_account', { target: D.id, approve: true })).error);
+  wipeLogs(); setDay(1); await log(A, 1); setDay(5); assert.ifError((await A.rpc('submit_revival', { proof: (await upload(A)).p })).error);
+  assert.equal((await streak(A)).pending, false, 'nobody left to check it');
+  assert.ok((await A.from('workouts').select()).data.length > 0);
 });
